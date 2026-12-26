@@ -38,6 +38,25 @@ button { color: inherit; }
 
 .hidden { display: none !important; }
 
+.developer-credit {
+  position: fixed;
+  z-index: 6;
+  top: max(8px, env(safe-area-inset-top));
+  left: max(8px, env(safe-area-inset-left));
+  max-width: calc(100vw - 16px);
+  padding: 5px 8px;
+  border: 1px solid rgba(235, 242, 240, .18);
+  border-radius: 999px;
+  background: rgba(10, 15, 19, .68);
+  color: #bdc7c5;
+  font: 8px var(--mono);
+  letter-spacing: .035em;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
 .start-overlay, .reconnect-overlay, .podium-overlay, .pause-overlay {
   position: absolute;
   z-index: 4;
@@ -725,6 +744,11 @@ button { color: inherit; }
 .touch-device .hud-top {
   inset: max(62px, calc(env(safe-area-inset-top) + 52px)) max(12px, env(safe-area-inset-right)) auto max(12px, env(safe-area-inset-left));
 }
+.touch-device .developer-credit {
+  max-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 16px);
+  padding: 4px 6px;
+  font-size: 7px;
+}
 .touch-device .private-waiting-banner {
   top: max(104px, calc(env(safe-area-inset-top) + 94px));
   flex-wrap: wrap;
@@ -768,4 +792,16 @@ button { color: inherit; }
   .touch-device .mobile-utilities { gap: 5px; }
   .touch-device .mobile-utility { min-height: 32px; padding: 0 8px; font-size: 9px; }
   .touch-device .mobile-class-pill { min-height: 32px; min-width: 30px; }
+}
+
+body:not(.touch-device) .hud-top .match-pill { margin-top: 34px; }
+body:not(.touch-device) .private-waiting-banner { top: 106px; }
+
+.touch-device .start-overlay {
+  padding-top: max(52px, calc(env(safe-area-inset-top) + 44px));
+}
+
+@media (max-height: 700px) and (min-width: 701px) {
+  .start-overlay { padding-top: 40px; }
+  .start-card { max-height: calc(100dvh - 52px); }
 }

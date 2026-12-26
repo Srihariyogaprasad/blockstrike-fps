@@ -38,6 +38,7 @@ export class GameHud {
   private readonly privateWaitingBanner = element("div", "private-waiting-banner hidden");
   private readonly privateWaitingMessage = element("span", "private-waiting-message");
   private readonly copyInviteButton = element("button", "copy-invite-button", "COPY INVITE LINK");
+  private readonly developerCredit = element("span", "developer-credit");
   private readonly damageVignette = element("div", "damage-vignette");
   private readonly damageArc = element("div", "damage-arc");
   private readonly playButton = element("button", "play-button", "PLAY");
@@ -100,6 +101,7 @@ export class GameHud {
     },
   ) {
     this.touchMode = isTouchDevice();
+    this.developerCredit.textContent = "Created by Srihari Yogaprasad";
     document.body.classList.toggle("touch-device", this.touchMode);
     this.buildStartOverlay();
     this.buildGameHud();
@@ -116,6 +118,7 @@ export class GameHud {
       this.podiumOverlay, this.reconnectOverlay, this.pauseOverlay,
       ...(this.touchRoot ? [this.touchRoot] : []),
       ...(this.rotateOverlay ? [this.rotateOverlay] : []),
+      this.developerCredit,
     );
     if (this.touchMode) {
       window.addEventListener("resize", this.updateOrientation);
