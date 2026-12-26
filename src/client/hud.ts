@@ -609,7 +609,7 @@ export class GameHud {
       this.touchAdsButton = ads;
       root.append(lookZone, utility, joystick, fire, jump, slide, ads, reload);
       this.touchRoot = root;
-      this.touchElements = { root, joystick, knob, lookZone };
+      this.touchElements = { root, joystick, knob, lookZone, fire };
 
       const rotate = element("div", "rotate-overlay");
       rotate.append(

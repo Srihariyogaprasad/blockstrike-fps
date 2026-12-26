@@ -15,12 +15,13 @@ export interface TouchControlElements {
   joystick: HTMLElement;
   knob: HTMLElement;
   lookZone: HTMLElement;
+  fire: HTMLElement;
 }
 
 type TouchState =
   | { type: "joystick"; centerX: number; centerY: number; radius: number }
   | { type: "look"; x: number; y: number }
-  | { type: "fire" }
+  | { type: "fire"; lastX: number; lastY: number }
   | { type: "jump" }
   | { type: "slide"; startedAt: number }
   | { type: "ads" }
@@ -49,7 +50,7 @@ export class InputController {
   private readonly touchMode = isTouchDevice();
   private mobileActive = false;
   private readonly touches = new Map<number, TouchState>();
-  private readonly fireTouches = new Set<number>();
+  private fireTouchId: number | null = null;
   private readonly jumpTouches = new Set<number>();
   private readonly slideTouches = new Set<number>();
   private readonly adsTouches = new Set<number>();
@@ -91,6 +92,10 @@ export class InputController {
       this.elements.root.addEventListener("touchmove", this.touchMove, { passive: false });
       this.elements.root.addEventListener("touchend", this.touchEnd, { passive: false });
       this.elements.root.addEventListener("touchcancel", this.touchCancel, { passive: false });
+      this.elements.fire.addEventListener("touchstart", this.fireTouchStart, { passive: false });
+      this.elements.fire.addEventListener("touchmove", this.fireTouchMove, { passive: false });
+      this.elements.fire.addEventListener("touchend", this.fireTouchEnd, { passive: false });
+      this.elements.fire.addEventListener("touchcancel", this.fireTouchCancel, { passive: false });
     }
   }
 
@@ -104,7 +109,7 @@ export class InputController {
 
   get isFiring(): boolean {
     return this.touchMode
-      ? this.mobileActive && this.fireTouches.size > 0
+      ? this.mobileActive && this.fireTouchId !== null
       : this.leftMouseDown && this.locked;
   }
 
@@ -192,6 +197,10 @@ export class InputController {
       this.elements.root.removeEventListener("touchmove", this.touchMove);
       this.elements.root.removeEventListener("touchend", this.touchEnd);
       this.elements.root.removeEventListener("touchcancel", this.touchCancel);
+      this.elements.fire.removeEventListener("touchstart", this.fireTouchStart);
+      this.elements.fire.removeEventListener("touchmove", this.fireTouchMove);
+      this.elements.fire.removeEventListener("touchend", this.fireTouchEnd);
+      this.elements.fire.removeEventListener("touchcancel", this.fireTouchCancel);
     }
   }
 
@@ -266,8 +275,13 @@ export class InputController {
       } else if (action === "look") {
         this.touches.set(touch.identifier, { type: "look", x: touch.clientX, y: touch.clientY });
       } else if (action === "fire") {
-        this.touches.set(touch.identifier, { type: "fire" });
-        this.fireTouches.add(touch.identifier);
+        if (this.fireTouchId !== null) continue;
+        this.fireTouchId = touch.identifier;
+        this.touches.set(touch.identifier, {
+          type: "fire",
+          lastX: touch.clientX,
+          lastY: touch.clientY,
+        });
         this.callbacks.shoot();
       } else if (action === "jump") {
         this.touches.set(touch.identifier, { type: "jump" });
@@ -320,8 +334,39 @@ export class InputController {
         state.y = touch.clientY;
         this.yaw = wrapYaw(this.yaw - dx * 0.004);
         this.pitch = clamp(this.pitch - dy * 0.004, -1.55, 1.55);
+      } else if (state.type === "fire" && touch.identifier === this.fireTouchId) {
+        const dx = touch.clientX - state.lastX;
+        const dy = touch.clientY - state.lastY;
+        this.yaw = wrapYaw(this.yaw - dx * 0.004);
+        this.pitch = clamp(this.pitch - dy * 0.004, -1.55, 1.55);
+        state.lastX = touch.clientX;
+        state.lastY = touch.clientY;
       }
     }
+  };
+
+  private fireTouchStart = (event: TouchEvent): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    this.touchStart(event);
+  };
+
+  private fireTouchMove = (event: TouchEvent): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    this.touchMove(event);
+  };
+
+  private fireTouchEnd = (event: TouchEvent): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    this.touchEnd(event);
+  };
+
+  private fireTouchCancel = (event: TouchEvent): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    this.touchEnd(event);
   };
 
   private touchEnd = (event: TouchEvent): void => {
@@ -337,7 +382,7 @@ export class InputController {
     const state = this.touches.get(identifier);
     if (!state) return;
     this.touches.delete(identifier);
-    this.fireTouches.delete(identifier);
+    if (identifier === this.fireTouchId) this.fireTouchId = null;
     this.jumpTouches.delete(identifier);
     this.slideTouches.delete(identifier);
     this.adsTouches.delete(identifier);
@@ -356,7 +401,7 @@ export class InputController {
 
   private clearTouchInputs(): void {
     this.touches.clear();
-    this.fireTouches.clear();
+    this.fireTouchId = null;
     this.jumpTouches.clear();
     this.slideTouches.clear();
     this.adsTouches.clear();
