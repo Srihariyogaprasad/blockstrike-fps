@@ -14,6 +14,8 @@ import {
 } from "motion/react";
 import { Menu, X, FileText, ArrowUpRight, Clock } from "lucide-react";
 import { portfolioData } from "@/data/portfolioData";
+import CursorAura from "@/components/CursorAura";
+import AuroraAudio from "@/components/AuroraAudio";
 
 const NAV_ITEMS = [
   { label: "Home", href: "/", folio: "01" },
@@ -118,7 +120,8 @@ export default function EditorialShell({ children }: { children: React.ReactNode
             : "01 / HOME");
 
   return (
-    <div className="min-h-screen relative flex flex-col bg-navy text-offwhite overflow-x-clip print:bg-white print:text-black">
+    <div className="min-h-screen relative isolate flex flex-col bg-navy text-offwhite overflow-x-clip print:bg-white print:text-black">
+      <CursorAura />
       {/* Pointer-reactive subtle ambient cyan & amber gradient orbs */}
       <div
         aria-hidden="true"
@@ -206,6 +209,7 @@ export default function EditorialShell({ children }: { children: React.ReactNode
 
           {/* Right: Live Bengaluru Time/Date + Resume Link */}
           <div className="flex items-center gap-3 shrink-0">
+            {!pathname.startsWith("/resume") && <AuroraAudio />}
             <div
               aria-label="Live Bengaluru time"
               className="hidden lg:flex items-center gap-2 pr-3 border-r border-line font-mono text-[11px] text-slate-muted tabular-nums whitespace-nowrap"

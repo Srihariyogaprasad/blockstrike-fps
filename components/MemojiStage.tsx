@@ -14,7 +14,6 @@ import {
 type GreetingPhase = "wave" | "smile" | "idle";
 
 const WAVE_IMAGE = "/memoji-wave.png";
-const REACT_IMAGE = "/memoji-react.png";
 
 function FallbackCharacter({
   phase,
@@ -170,10 +169,7 @@ export default function MemojiStage() {
   const [phase, setPhase] = useState<GreetingPhase>("wave");
   const [greetingVisible, setGreetingVisible] = useState(true);
   const [greetingRun, setGreetingRun] = useState(0);
-  const [isHovered, setIsHovered] = useState(false);
-  const [reactRequested, setReactRequested] = useState(false);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
-  const reactionTimer = useRef<number | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
 
   const pointerX = useMotionValue(0);
   const pointerY = useMotionValue(0);
@@ -184,8 +180,8 @@ export default function MemojiStage() {
 
   useEffect(() => {
     if (shouldReduceMotion) return;
-    const smileTimer = window.setTimeout(() => setPhase("smile"), 820);
-    const idleTimer = window.setTimeout(() => setPhase("idle"), 1680);
+    const smileTimer = window.setTimeout(() => setPhase("smile"), 1280);
+    const idleTimer = window.setTimeout(() => setPhase("idle"), 2100);
     const hideBubbleTimer = window.setTimeout(() => setGreetingVisible(false), 2900);
 
     return () => {
@@ -195,20 +191,10 @@ export default function MemojiStage() {
     };
   }, [greetingRun, shouldReduceMotion]);
 
-  useEffect(
-    () => () => {
-      if (reactionTimer.current !== null) window.clearTimeout(reactionTimer.current);
-    },
-    []
-  );
-
   const replayGreeting = () => {
     setPhase("wave");
     setGreetingVisible(true);
     setGreetingRun((run) => run + 1);
-    setReactRequested(true);
-    if (reactionTimer.current !== null) window.clearTimeout(reactionTimer.current);
-    reactionTimer.current = window.setTimeout(() => setReactRequested(false), 900);
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -219,13 +205,11 @@ export default function MemojiStage() {
   };
 
   const handlePointerLeave = () => {
-    setIsHovered(false);
     pointerX.set(0);
     pointerY.set(0);
   };
 
-  const imageSrc = isHovered || reactRequested || phase === "smile" ? REACT_IMAGE : WAVE_IMAGE;
-  const showImage = !failedImages[imageSrc];
+  const showImage = !imageFailed;
 
   return (
     <div className="w-full max-w-md mx-auto lg:ml-auto lg:mr-0 [perspective:1200px]">
@@ -234,10 +218,7 @@ export default function MemojiStage() {
         type="button"
         aria-label="Replay Srihari's greeting"
         onPointerMove={handlePointerMove}
-        onPointerEnter={() => {
-          setIsHovered(true);
-          replayGreeting();
-        }}
+        onPointerEnter={replayGreeting}
         onPointerLeave={handlePointerLeave}
         onClick={replayGreeting}
         style={
@@ -289,17 +270,17 @@ export default function MemojiStage() {
 
           <AnimateCharacter
             phase={phase}
-            greetingRun={greetingRun}
             shouldReduceMotion={Boolean(shouldReduceMotion)}
           >
             {showImage ? (
               <Image
-                src={imageSrc}
+                src={WAVE_IMAGE}
                 alt=""
                 fill
                 priority
+                unoptimized
                 sizes="(max-width: 1024px) 90vw, 400px"
-                onError={() => setFailedImages((failed) => ({ ...failed, [imageSrc]: true }))}
+                onError={() => setImageFailed(true)}
                 className="object-contain object-bottom"
               />
             ) : (
@@ -350,36 +331,39 @@ export default function MemojiStage() {
 function AnimateCharacter({
   children,
   phase,
-  greetingRun,
   shouldReduceMotion,
 }: {
   children: React.ReactNode;
   phase: GreetingPhase;
-  greetingRun: number;
   shouldReduceMotion: boolean;
 }) {
-  const motionState = shouldReduceMotion
-    ? { y: 0, rotate: 0, scale: 1 }
-    : phase === "wave"
-      ? { y: [0, -5, 0, -3, 0], rotate: [0, -1.2, 1, -0.6, 0], scale: 1 }
-      : phase === "smile"
-        ? { y: [0, 5, 0], rotate: [0, 1.2, 0], scale: [1, 1.015, 1] }
-        : { y: [0, -2, 0], rotate: 0, scale: 1 };
-
   return (
     <motion.div
-      key={greetingRun}
       aria-hidden="true"
-      animate={motionState}
-      transition={{
-        duration: phase === "wave" ? 0.95 : phase === "smile" ? 0.46 : 2.8,
-        ease: phase === "idle" ? "easeInOut" : "easeOut",
-        repeat: phase === "idle" && !shouldReduceMotion ? Infinity : 0,
-      }}
+      animate={shouldReduceMotion ? { y: 0 } : { y: [0, -3, 0] }}
+      transition={{ duration: 4, ease: "easeInOut", repeat: shouldReduceMotion ? 0 : Infinity }}
       className="absolute inset-x-5 bottom-0 top-1 sm:inset-x-7"
       style={shouldReduceMotion ? undefined : { transform: "translateZ(28px)" }}
     >
-      {children}
+      <motion.div
+        className="absolute inset-0"
+        animate={
+          shouldReduceMotion
+            ? { rotate: 0, scale: 1, y: 0 }
+            : phase === "wave"
+              ? { rotate: [0, -4, 4, -4, 0], scale: [1, 1.01, 1], y: 0 }
+              : phase === "smile"
+                ? { rotate: [0, 1, 0], scale: 1, y: [0, 2, 0] }
+                : { rotate: [-0.8, 1, -0.8], scale: 1, y: 0 }
+        }
+        transition={
+          phase === "idle" && !shouldReduceMotion
+            ? { rotate: { duration: 6, ease: "easeInOut", repeat: Infinity } }
+            : { duration: phase === "wave" ? 1.35 : 0.7, ease: "easeInOut" }
+        }
+      >
+        {children}
+      </motion.div>
     </motion.div>
   );
 }

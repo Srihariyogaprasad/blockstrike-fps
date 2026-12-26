@@ -1,17 +1,17 @@
 @import "tailwindcss";
 
 @theme inline {
-  --color-navy: #0b0f19;
-  --color-surface: #111827;
-  --color-surface-elevated: #161f33;
-  --color-line: #1f2937;
-  --color-line-subtle: rgba(148, 163, 184, 0.14);
-  --color-offwhite: #f8fafc;
-  --color-slate-muted: #94a3b8;
-  --color-cyan-accent: #22d3ee;
-  --color-cyan-hover: #06b6d4;
+  --color-navy: #0f2942;
+  --color-surface: #12253a;
+  --color-surface-elevated: #1b2a4a;
+  --color-line: rgba(203, 231, 244, 0.17);
+  --color-line-subtle: rgba(203, 231, 244, 0.11);
+  --color-offwhite: #f4fbff;
+  --color-slate-muted: #c1d0dc;
+  --color-cyan-accent: #67e8f9;
+  --color-cyan-hover: #22d3ee;
   --color-amber-accent: #f59e0b;
-  --color-amber-soft: #fbbf24;
+  --color-amber-soft: #fcd89a;
   --font-sans: var(--font-inter), "Inter", sans-serif;
   --font-serif: var(--font-newsreader), "Newsreader", Georgia, serif;
   --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", monospace;
@@ -24,16 +24,29 @@
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 5.5rem;
-  background-color: #0b0f19;
-  color: #f8fafc;
+  background-color: #0a1d33;
+  background-image: linear-gradient(138deg, #0a1d33 0%, #0f2f4a 48%, #16233d 100%);
+  background-attachment: fixed;
+  color: #f4fbff;
   overflow-x: clip;
 }
 
 body {
-  background-color: #0b0f19;
-  color: #f8fafc;
+  isolation: isolate;
+  position: relative;
+  background-color: #0a1d33;
+  background-image: linear-gradient(138deg, #0a1d33 0%, #0f2f4a 48%, #16233d 100%);
+  background-attachment: fixed;
+  color: #f4fbff;
   font-family: var(--font-sans);
   overflow-x: clip;
+}
+
+/* Let the body aurora and negative-z cursor trail show through the shell. */
+body > div.min-h-screen {
+  isolation: isolate;
+  background-color: transparent !important;
+  background-image: none !important;
 }
 
 /* Subtle precision grid backdrop for AI/ML + FinTech aesthetic */
@@ -46,8 +59,8 @@ body {
 
 /* Translucent elevated card surface */
 .glass-card {
-  background-color: rgba(17, 24, 39, 0.84);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  background-color: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(12px);
 }
 
@@ -57,10 +70,10 @@ body {
   height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b0f19;
+  background: #0f2942;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1f2937;
+  background: #7c9aad;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
@@ -114,3 +127,4 @@ textarea:focus-visible {
     page-break-inside: avoid;
   }
 }
+
