@@ -1,0 +1,182 @@
+export const FIXED_DT = 1 / 60;
+export const SNAPSHOT_INTERVAL_MS = 50;
+export const MAX_PLAYERS = 8;
+export const PLAYER_WIDTH = 0.7;
+export const PLAYER_DEPTH = 0.7;
+export const STAND_HEIGHT = 1.8;
+export const CROUCH_HEIGHT = 1.15;
+export const STAND_EYE_Y = 1.58;
+export const CROUCH_EYE_Y = 0.98;
+export const HEAD_HEIGHT = 0.45;
+export const HEAD_WIDTH = 0.5;
+export const MAX_HORIZONTAL_SPEED = 18.5;
+export const STEP_HEIGHT = 0.5;
+export const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,6}$/;
+
+export type Vec3 = { x: number; y: number; z: number };
+export type AABB = { min: Vec3; max: Vec3; material: "floor" | "wall" | "cover" | "crate" | "platform" };
+export type MatchPhase = "PLAYING" | "ENDED";
+export type ClassId = "triggerman" | "hunter" | "runner";
+
+export interface InputPacket {
+  type: "input";
+  seq: number;
+  moveF: number;
+  moveR: number;
+  jump: boolean;
+  crouch: boolean;
+  ads: boolean;
+  yaw: number;
+  pitch: number;
+}
+
+export interface ShootPacket {
+  type: "shoot";
+  yaw: number;
+  pitch: number;
+}
+
+export type ClientMessage =
+  | { type: "join"; name: string; classId: ClassId }
+  | InputPacket
+  | ShootPacket
+  | { type: "reload" }
+  | { type: "class"; classId: ClassId }
+  | { type: "ping"; t: number }
+  | { type: "pong"; id: number };
+
+export interface PhysicsState {
+  position: Vec3;
+  velocity: Vec3;
+  onGround: boolean;
+  crouching: boolean;
+  isSliding: boolean;
+  coyoteTime: number;
+  jumpBuffer: number;
+  slideTime: number;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  classId: ClassId;
+  queuedClassId: ClassId | null;
+  physics: PhysicsState;
+  yaw: number;
+  pitch: number;
+  health: number;
+  maxHealth: number;
+  score: number;
+  kills: number;
+  deaths: number;
+  headshots: number;
+  streak: number;
+  ammo: number;
+  reloadingUntil: number;
+  lastShotAt: number;
+  lastDamageAt: number;
+  spawnedAt: number;
+  deadUntil: number;
+  alive: boolean;
+  lastProcessedSeq: number;
+  inputs: InputPacket[];
+  heldInput: InputPacket | null;
+  history: HistoryFrame[];
+  rttMs: number;
+  lastKillAt: number;
+  multiKills: number;
+  bot: boolean;
+  botTarget: number;
+  botTargetId: string | null;
+  botReactionUntil: number;
+  botLastKnownPosition: Vec3 | null;
+  botLostAt: number;
+  botStrafeDirection: number;
+  botStrafeUntil: number;
+  botNextJumpAt: number;
+  botFireAt: number;
+  lastKiller: string;
+  lastWeapon: string;
+  ads: boolean;
+}
+
+export interface HistoryFrame {
+  time: number;
+  position: Vec3;
+  crouching: boolean;
+  alive: boolean;
+}
+
+export interface PublicPlayer {
+  id: string;
+  name: string;
+  classId: ClassId;
+  position: Vec3;
+  velocity: Vec3;
+  yaw: number;
+  pitch: number;
+  health: number;
+  maxHealth: number;
+  score: number;
+  kills: number;
+  deaths: number;
+  headshots: number;
+  streak: number;
+  ammo: number;
+  reloading: boolean;
+  reloadProgress: number;
+  alive: boolean;
+  onGround: boolean;
+  crouching: boolean;
+  isSliding: boolean;
+  spawnShield: boolean;
+  deadUntil: number;
+  lastKiller: string;
+  lastWeapon: string;
+  ping: number;
+  bot: boolean;
+}
+
+export interface KillEvent {
+  killer: string;
+  victim: string;
+  weapon: string;
+  headshot: boolean;
+  multiKill: number;
+  streak: number;
+  scoreAward: number;
+  airOrSlide: boolean;
+}
+
+export type ServerMessage =
+  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number }
+  | { type: "snapshot"; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number }
+  | { type: "playerJoined"; player: PublicPlayer }
+  | { type: "playerLeft"; id: string }
+  | { type: "shot"; shooterId: string; origin: Vec3; end: Vec3; hit: boolean; wallHit: boolean; bot: boolean; classId: ClassId }
+  | { type: "hit"; headshot: boolean; damage: number }
+  | { type: "damage"; damage: number; headshot: boolean; source: Vec3 }
+  | { type: "kill"; event: KillEvent }
+  | { type: "matchEnd"; podium: PublicPlayer[]; timeLeft: number }
+  | { type: "matchStart"; timeLeft: number }
+  | { type: "ping"; id: number; serverTime: number }
+  | { type: "pong"; t: number; serverTime: number }
+  | { type: "error"; message: string };
+
+export const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+export function wrapYaw(yaw: number): number {
+  const wrapped = ((yaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return wrapped;
+}
+
+export function sanitizeName(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const cleaned = value.replace(/[^a-zA-Z0-9 _-]/g, "").trim().slice(0, 16);
+  return cleaned || fallback;
+}
+
+export function isValidRoomCode(value: unknown): value is string {
+  return typeof value === "string" && ROOM_CODE_PATTERN.test(value);
+}
