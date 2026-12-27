@@ -4,7 +4,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { GameRoom } from "./room";
-import { isValidRoomCode, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
+import { isValidRoomCode, MAX_SIGNALING_BYTES, MAX_VOICE_PCM_BASE64, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
 
 const PORT = Number(process.env.PORT) || 3000;
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
@@ -41,8 +41,12 @@ const connections = new Map<WebSocket, {
   room: GameRoom | null;
   playerId: string | null;
   requestedRoomCode: string | null;
-  windowStartedAt: number;
-  messageCount: number;
+  gameplayWindowStartedAt: number;
+  gameplayMessageCount: number;
+  signalWindowStartedAt: number;
+  signalMessageCount: number;
+  voiceWindowStartedAt: number;
+  voiceMessageCount: number;
   lastPongAt: number;
 }>();
 
@@ -240,7 +244,9 @@ const server = createServer((request, response) => {
   }
 });
 
-const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 10_240 });
+// Hard transport cap is slightly above the 16 KB application limit so oversized
+// signaling payloads are rejected cleanly by the schema handler instead of crashing the socket.
+const websocketServer = new WebSocketServer({ noServer: true, maxPayload: MAX_SIGNALING_BYTES * 2 });
 
 server.on("upgrade", (request, socket, head) => {
   try {
@@ -279,13 +285,18 @@ server.on("upgrade", (request, socket, head) => {
 websocketServer.on("connection", (socket, request) => {
   try {
     const requestUrl = new URL(request.url ?? "/", "http://localhost");
+    const now = Date.now();
     const connection = {
       room: null as GameRoom | null,
       playerId: null as string | null,
       requestedRoomCode: requestUrl.searchParams.get("room"),
-      windowStartedAt: Date.now(),
-      messageCount: 0,
-      lastPongAt: Date.now(),
+      gameplayWindowStartedAt: now,
+      gameplayMessageCount: 0,
+      signalWindowStartedAt: now,
+      signalMessageCount: 0,
+      voiceWindowStartedAt: now,
+      voiceMessageCount: 0,
+      lastPongAt: now,
     };
     connections.set(socket, connection);
     socket.on("pong", () => {
@@ -294,19 +305,10 @@ websocketServer.on("connection", (socket, request) => {
     socket.on("message", (data, isBinary) => {
       try {
         const now = Date.now();
-        if (now - connection.windowStartedAt >= 1_000) {
-          connection.windowStartedAt = now;
-          connection.messageCount = 0;
-        }
-        connection.messageCount++;
-        if (connection.messageCount > 120) {
-          socket.close(1008, "Message rate exceeded");
-          return;
-        }
         const rawData = Array.isArray(data) ? Buffer.concat(data)
           : Buffer.isBuffer(data) ? data : Buffer.from(new Uint8Array(data));
-        if (isBinary || rawData.byteLength > 10_240) {
-          sendError(socket, "Message must be JSON and within size limits.");
+        if (isBinary || rawData.byteLength > MAX_SIGNALING_BYTES) {
+          sendError(socket, "Message must be JSON and within 16 KB.");
           return;
         }
         let parsed: unknown;
@@ -323,9 +325,40 @@ websocketServer.on("connection", (socket, request) => {
         }
         const isRtc = message.type === "rtc-offer" || message.type === "rtc-answer"
           || message.type === "rtc-ice" || message.type === "rtc-state";
-        if (!isRtc && rawData.byteLength > 2_048) {
-          sendError(socket, "Gameplay message must be no larger than 2048 bytes.");
-          return;
+        if (isRtc) {
+          if (now - connection.signalWindowStartedAt >= 1_000) {
+            connection.signalWindowStartedAt = now;
+            connection.signalMessageCount = 0;
+          }
+          connection.signalMessageCount++;
+          if (connection.signalMessageCount > 120) {
+            socket.close(1008, "Signaling rate exceeded");
+            return;
+          }
+        } else if (message.type === "voice-data") {
+          if (now - connection.voiceWindowStartedAt >= 1_000) {
+            connection.voiceWindowStartedAt = now;
+            connection.voiceMessageCount = 0;
+          }
+          connection.voiceMessageCount++;
+          if (connection.voiceMessageCount > 12) {
+            // Voice relay is best-effort: silently drop excess packets to keep calls alive.
+            return;
+          }
+        } else {
+          if (now - connection.gameplayWindowStartedAt >= 1_000) {
+            connection.gameplayWindowStartedAt = now;
+            connection.gameplayMessageCount = 0;
+          }
+          connection.gameplayMessageCount++;
+          if (connection.gameplayMessageCount > 120) {
+            socket.close(1008, "Message rate exceeded");
+            return;
+          }
+          if (rawData.byteLength > 2_048) {
+            sendError(socket, "Gameplay message must be no larger than 2048 bytes.");
+            return;
+          }
         }
         if (message.type === "join") {
           if (connection.room || connection.playerId) {
@@ -455,22 +488,31 @@ function validateMessage(value: unknown): ClientMessage | null {
     case "rtc-offer":
       if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
         || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.sdp !== "string" || message.sdp.length > 8_192) return null;
+        || typeof message.sdp !== "string" || message.sdp.length === 0 || message.sdp.length > MAX_SIGNALING_BYTES) return null;
       return { type: "rtc-offer", targetId: message.targetId, sdp: message.sdp };
     case "rtc-answer":
       if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
         || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.sdp !== "string" || message.sdp.length > 8_192) return null;
+        || typeof message.sdp !== "string" || message.sdp.length === 0 || message.sdp.length > MAX_SIGNALING_BYTES) return null;
       return { type: "rtc-answer", targetId: message.targetId, sdp: message.sdp };
     case "rtc-ice":
       if (keys !== "candidate,targetId,type" || typeof message.targetId !== "string"
         || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.candidate !== "string" || message.candidate.length > 2_048) return null;
+        || typeof message.candidate !== "string" || message.candidate.length === 0 || message.candidate.length > 4_096) return null;
       return { type: "rtc-ice", targetId: message.targetId, candidate: message.candidate };
     case "rtc-state":
-      if (keys !== "muted,speaking,type"
-        || typeof message.speaking !== "boolean" || typeof message.muted !== "boolean") return null;
-      return { type: "rtc-state", speaking: message.speaking, muted: message.muted };
+      if ((keys !== "muted,speaking,type" && keys !== "deafened,muted,speaking,type")
+        || typeof message.speaking !== "boolean" || typeof message.muted !== "boolean"
+        || (message.deafened !== undefined && typeof message.deafened !== "boolean")) return null;
+      return {
+        type: "rtc-state", speaking: message.speaking, muted: message.muted, deafened: message.deafened === true,
+      };
+    case "voice-data":
+      if (keys !== "pcm,type" || typeof message.pcm !== "string"
+        || message.pcm.length === 0 || message.pcm.length > MAX_VOICE_PCM_BASE64
+        || message.pcm.length % 4 !== 0
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(message.pcm)) return null;
+      return { type: "voice-data", pcm: message.pcm };
     case "weapon":
       return keys === "slot,type" && (message.slot === "primary" || message.slot === "knife")
         ? { type: "weapon", slot: message.slot } : null;

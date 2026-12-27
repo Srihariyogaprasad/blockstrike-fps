@@ -1,5 +1,5 @@
 import { stepPlayerPhysics } from "../shared/physics";
-import { clamp, isValidRoomCode, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type RtcSignalMessage, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
+import { clamp, isValidRoomCode, MAX_VOICE_PCM_BASE64, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type RtcSignalMessage, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
 import type { InputSnapshot } from "./input";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
@@ -115,7 +115,11 @@ function isServerMessage(value: unknown): value is ServerMessage {
     case "rtc-ice":
       return typeof value.fromId === "string" && typeof value.candidate === "string";
     case "rtc-state":
-      return typeof value.fromId === "string" && typeof value.speaking === "boolean" && typeof value.muted === "boolean";
+      return typeof value.fromId === "string" && typeof value.speaking === "boolean"
+        && typeof value.muted === "boolean" && typeof value.deafened === "boolean";
+    case "voice-data":
+      return typeof value.fromId === "string" && typeof value.pcm === "string"
+        && value.pcm.length > 0 && value.pcm.length <= MAX_VOICE_PCM_BASE64;
     case "error":
       return typeof value.message === "string" && value.message.length <= 512;
     default:
@@ -277,6 +281,11 @@ export class NetworkClient {
 
   sendRtcSignal(message: RtcSignalMessage): void {
     this.send(message);
+  }
+
+  sendVoiceData(pcm: string): void {
+    if (!this.isConnected || pcm.length === 0 || pcm.length > MAX_VOICE_PCM_BASE64) return;
+    this.send({ type: "voice-data", pcm });
   }
 
   toggleWeapon(): void {

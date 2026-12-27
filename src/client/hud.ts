@@ -72,6 +72,8 @@ export class GameHud {
   private readonly muteButton = element("button", "mute-button", "SOUND ON");
   private readonly micButton = element("button", "mic-button", "MIC OFF [V]");
   private readonly speakerButton = element("button", "speaker-button", "VOICE ON [B]");
+  private readonly voiceStatus = element("span", "voice-status hidden");
+  private readonly voiceUnlockPill = element("button", "voice-unlock-pill hidden", "Tap to enable voice");
   private readonly startMicButton = element("button", "icon-pill start-mic-button", "🎤 OFF");
   private readonly startSpeakerButton = element("button", "icon-pill start-speaker-button", "VOICE ON");
   private readonly pauseMicButton = element("button", "pause-voice-button", "MIC OFF [V]");
@@ -124,6 +126,7 @@ export class GameHud {
       throwGrenade: () => void;
       toggleMic: () => void;
       toggleSpeaker: () => void;
+      unlockVoice: () => void;
     },
     initialSettings: PlayerSettings = DEFAULT_SETTINGS,
   ) {
@@ -141,10 +144,17 @@ export class GameHud {
     if (this.touchMode) this.buildTouchControls();
     this.damageVignette.setAttribute("aria-hidden", "true");
     this.damageArc.setAttribute("aria-hidden", "true");
+    this.voiceUnlockPill.type = "button";
+    this.voiceUnlockPill.setAttribute("aria-label", "Enable voice chat audio");
+    this.voiceUnlockPill.addEventListener("mousedown", (event) => event.stopPropagation());
+    this.voiceUnlockPill.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.callbacks.unlockVoice();
+    });
     root.append(
       this.startOverlay, this.gameHud, this.scoreboard, this.deathOverlay,
       this.podiumOverlay, this.reconnectOverlay, this.pauseOverlay,
-      this.settingsOverlay, this.toastHost,
+      this.settingsOverlay, this.voiceUnlockPill, this.toastHost,
       ...(this.touchRoot ? [this.touchRoot] : []),
       ...(this.rotateOverlay ? [this.rotateOverlay] : []),
       this.developerCredit,
@@ -221,7 +231,13 @@ export class GameHud {
     window.setTimeout(() => toast.remove(), 2_400);
   }
 
-  setVoiceState(micEnabled: boolean, speakerMuted: boolean, speakingIds: Set<string>): void {
+  setVoiceState(
+    micEnabled: boolean,
+    speakerMuted: boolean,
+    speakingIds: Set<string>,
+    voiceStatus = "",
+    needsUnlock = false,
+  ): void {
     this.speakingIds = speakingIds;
     const localSpeaking = this.localId !== null && speakingIds.has(this.localId);
     const micLabel = micEnabled ? "MIC ON [V]" : "MIC OFF [V]";
@@ -239,21 +255,44 @@ export class GameHud {
     this.speakerButton.textContent = speakerLabel;
     this.speakerButton.classList.toggle("muted", speakerMuted);
 
+    // Live multiplayer voice diagnostics
+    this.voiceStatus.textContent = voiceStatus;
+    this.voiceStatus.title = voiceStatus;
+    this.voiceStatus.classList.toggle("hidden", voiceStatus.length === 0);
+    this.voiceStatus.classList.toggle("relay", voiceStatus.includes("Relay") || voiceStatus.includes("Mixed"));
+
+    // Browser autoplay recovery pill
+    this.voiceUnlockPill.classList.toggle("hidden", !needsUnlock);
+
     // Start menu toolbar buttons
-    this.startMicButton.textContent = micEnabled ? "🎤 ON" : "🎤 OFF";
+    this.startMicButton.replaceChildren();
+    if (micEnabled) {
+      this.startMicButton.append(element("span", `mic-status-dot${localSpeaking ? " speaking" : ""}`));
+    }
+    this.startMicButton.append(document.createTextNode(micEnabled ? "🎤 ON" : "🎤 OFF"));
     this.startMicButton.classList.toggle("active", micEnabled);
     this.startSpeakerButton.textContent = speakerMuted ? "VOICE MUTE" : "VOICE ON";
     this.startSpeakerButton.classList.toggle("muted", speakerMuted);
 
     // Pause overlay buttons
-    this.pauseMicButton.textContent = micLabel;
+    this.pauseMicButton.replaceChildren();
+    if (micEnabled) {
+      this.pauseMicButton.append(element("span", `mic-status-dot${localSpeaking ? " speaking" : ""}`));
+    }
+    this.pauseMicButton.append(document.createTextNode(micLabel));
     this.pauseMicButton.classList.toggle("active", micEnabled);
+    this.pauseMicButton.classList.toggle("speaking", localSpeaking);
     this.pauseSpeakerButton.textContent = speakerLabel;
     this.pauseSpeakerButton.classList.toggle("muted", speakerMuted);
 
     // Mobile utility pill
     if (this.touchMicButton) {
-      this.touchMicButton.textContent = micEnabled ? "MIC ON" : "MIC OFF";
+      this.touchMicButton.replaceChildren();
+      if (micEnabled) {
+        const dot = element("span", `mic-status-dot${localSpeaking ? " speaking" : ""}`);
+        this.touchMicButton.append(dot);
+      }
+      this.touchMicButton.append(document.createTextNode(micEnabled ? "MIC ON" : "MIC OFF"));
       this.touchMicButton.classList.toggle("active", micEnabled);
     }
   }
@@ -595,13 +634,21 @@ export class GameHud {
     this.muteButton.addEventListener("click", () => this.toggleMute());
     this.micButton.type = "button";
     this.micButton.setAttribute("aria-label", "Toggle microphone");
-    this.micButton.addEventListener("click", () => this.callbacks.toggleMic());
+    this.micButton.addEventListener("mousedown", (event) => event.stopPropagation());
+    this.micButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.callbacks.toggleMic();
+    });
     this.speakerButton.type = "button";
     this.speakerButton.setAttribute("aria-label", "Mute incoming voice chat");
-    this.speakerButton.addEventListener("click", () => this.callbacks.toggleSpeaker());
+    this.speakerButton.addEventListener("mousedown", (event) => event.stopPropagation());
+    this.speakerButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.callbacks.toggleSpeaker();
+    });
     const voiceControls = element("div", "voice-controls");
     voiceControls.append(this.micButton, this.speakerButton, this.muteButton);
-    right.append(this.roomBadge, this.killFeed, this.fpsPing, voiceControls);
+    right.append(this.roomBadge, this.killFeed, this.fpsPing, voiceControls, this.voiceStatus);
     top.append(match, right);
     const crosshairShell = element("div", "crosshair-shell");
     for (let index = 0; index < 4; index++) crosshairShell.append(element("i", `crosshair-tick tick-${index}`));
@@ -961,7 +1008,11 @@ export class GameHud {
       const mute = utilityButton("SOUND ON", "touch-mute", () => this.toggleMute());
       const mic = utilityButton("MIC OFF", "touch-mic", () => this.callbacks.toggleMic());
       mic.setAttribute("aria-label", "Toggle microphone");
+      mic.title = "Toggle microphone";
       for (const evt of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) {
+        mic.addEventListener(evt, (event) => event.stopPropagation(), { passive: true });
+      }
+      for (const evt of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"] as const) {
         mic.addEventListener(evt, (event) => event.stopPropagation());
       }
       const grenade = utilityButton("💣 1", "touch-grenade", () => this.callbacks.throwGrenade());

@@ -110,7 +110,7 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
     botStrafeDirection: 1, botStrafeUntil: 0, botNextJumpAt: 0, botFireAt: 0,
     botBurstLeft: 0, botCoverUntil: 0, botPeekPauseUntil: 0,
     botNextGrenadeAt: 0, botTargetSeenSince: 0,
-    speaking: false, voiceMuted: true,
+    speaking: false, voiceMuted: true, voiceDeafened: false,
     lastKiller: "", lastWeapon: "", ads: false,
   };
 }
@@ -205,36 +205,29 @@ export class GameRoom {
       case "grenade":
         this.throwGrenade(player, message.yaw, message.pitch, now);
         break;
-      case "rtc-offer": {
-        const target = this.clients.get(message.targetId);
-        if (target && target.player.id !== player.id) {
-          this.send(target.socket, { type: "rtc-offer", fromId: player.id, sdp: message.sdp });
-        }
+      case "rtc-offer":
+        this.relayRtc(player, message.targetId, { type: "rtc-offer", fromId: player.id, sdp: message.sdp });
         break;
-      }
-      case "rtc-answer": {
-        const target = this.clients.get(message.targetId);
-        if (target && target.player.id !== player.id) {
-          this.send(target.socket, { type: "rtc-answer", fromId: player.id, sdp: message.sdp });
-        }
+      case "rtc-answer":
+        this.relayRtc(player, message.targetId, { type: "rtc-answer", fromId: player.id, sdp: message.sdp });
         break;
-      }
-      case "rtc-ice": {
-        const target = this.clients.get(message.targetId);
-        if (target && target.player.id !== player.id) {
-          this.send(target.socket, { type: "rtc-ice", fromId: player.id, candidate: message.candidate });
-        }
+      case "rtc-ice":
+        this.relayRtc(player, message.targetId, { type: "rtc-ice", fromId: player.id, candidate: message.candidate });
         break;
-      }
       case "rtc-state": {
         player.speaking = message.speaking && !message.muted;
         player.voiceMuted = message.muted;
+        player.voiceDeafened = message.deafened === true;
         const senderSocket = this.clients.get(player.id)?.socket;
         this.broadcast({
-          type: "rtc-state", fromId: player.id, speaking: player.speaking, muted: player.voiceMuted,
+          type: "rtc-state", fromId: player.id, speaking: player.speaking,
+          muted: player.voiceMuted, deafened: player.voiceDeafened,
         }, senderSocket);
         break;
       }
+      case "voice-data":
+        this.relayVoiceData(player, message.pcm);
+        break;
       case "weapon":
         this.switchWeapon(player, message.slot, now);
         break;
@@ -1334,6 +1327,26 @@ export class GameRoom {
       this.spawn(player, now);
     }
     if (announce) this.broadcast({ type: "matchStart", timeLeft: MATCH_MS });
+  }
+
+  private relayRtc(sender: PlayerState, targetId: string, message: ServerMessage): void {
+    try {
+      const target = this.clients.get(targetId);
+      if (!target || target.player.id === sender.id) return;
+      if (target.socket.readyState !== WebSocket.OPEN) return;
+      this.send(target.socket, message);
+    } catch {
+      // Never crash the room if a target disconnects mid-handshake.
+    }
+  }
+
+  private relayVoiceData(sender: PlayerState, pcm: string): void {
+    for (const { socket, player } of this.clients.values()) {
+      if (player.id === sender.id || player.bot) continue;
+      if (player.voiceDeafened) continue;
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      this.send(socket, { type: "voice-data", fromId: sender.id, pcm });
+    }
   }
 
   private broadcast(message: ServerMessage, except?: WebSocket): void {

@@ -90,22 +90,43 @@ const network = new NetworkClient(handleServerMessage, (status) => {
 
 const voice = new VoiceChatManager(
   (signal) => network.sendRtcSignal(signal),
+  (pcm) => network.sendVoiceData(pcm),
   (toast) => hud.showToast(toast),
   () => syncVoiceHud(),
 );
+
+function buildVoiceStatus(): string {
+  const stats = voice.getPeerStats();
+  if (stats.total === 0) return "";
+  const mode = stats.p2p > 0 && stats.relay > 0 ? "Mixed"
+    : stats.relay > 0 ? "Relay" : "P2P";
+  const humans = stats.total + 1;
+  const connectedHumans = stats.connected + 1;
+  if (stats.connected === stats.total) {
+    return `Voice: ${humans} connected (${mode})`;
+  }
+  return `Voice: ${connectedHumans}/${humans} connected (${mode})`;
+}
 
 function syncVoiceHud(): void {
   const speakingIds = new Set<string>();
   for (const player of network.players) {
     if (player.speaking || voice.isPlayerSpeaking(player.id)) speakingIds.add(player.id);
   }
-  hud.setVoiceState(voice.isMicEnabled, voice.isSpeakerMuted, speakingIds);
+  hud.setVoiceState(
+    voice.isMicEnabled,
+    voice.isSpeakerMuted,
+    speakingIds,
+    buildVoiceStatus(),
+    voice.needsAudioUnlock,
+  );
   renderer.setSpeakingIds(speakingIds);
 }
 
 const hud = new GameHud(hudRoot, audio, {
   play: (name, classId, roomCode) => {
     audio.unlock();
+    voice.unlockPlayback();
     localName = name;
     network.connect(name, classId, roomCode);
     if (!touchMode) input.requestPointerLock();
@@ -138,10 +159,14 @@ const hud = new GameHud(hudRoot, audio, {
   toggleSpeaker: () => {
     toggleSpeakerWithToast();
   },
+  unlockVoice: () => {
+    voice.unlockPlayback();
+  },
 }, playerSettings);
 
 async function toggleMicWithToast(): Promise<void> {
   audio.unlock();
+  voice.unlockPlayback();
   const wasEnabled = voice.isMicEnabled;
   const nowEnabled = await voice.toggleMic();
   if (nowEnabled !== wasEnabled) {
@@ -150,6 +175,8 @@ async function toggleMicWithToast(): Promise<void> {
 }
 
 function toggleSpeakerWithToast(): void {
+  audio.unlock();
+  voice.unlockPlayback();
   const muted = voice.toggleSpeakerMute();
   hud.showToast(muted ? "VOICE MUTED" : "VOICE ON");
 }
@@ -209,6 +236,7 @@ function handleServerMessage(message: ServerMessage): void {
     const local = message.players.find((player) => player.id === network.id);
     if (local && !localWasAlive && local.alive) input.setAim(local.yaw, local.pitch);
     if (local) localWasAlive = local.alive;
+    voice.syncPeers(message.players.filter((p) => !p.bot).map((p) => p.id));
     renderer.setPlayers(message.players, network.id, message.serverTime);
     renderer.setGrenades(message.grenades, message.serverTime);
     syncMobileInput();
@@ -244,7 +272,10 @@ function handleServerMessage(message: ServerMessage): void {
   } else if (message.type === "rtc-ice") {
     void voice.handleIce(message.fromId, message.candidate);
   } else if (message.type === "rtc-state") {
-    voice.handleRemoteState(message.fromId, message.speaking, message.muted);
+    voice.handleRemoteState(message.fromId, message.speaking, message.muted, message.deafened);
+    syncVoiceHud();
+  } else if (message.type === "voice-data") {
+    voice.handleVoiceData(message.fromId, message.pcm);
     syncVoiceHud();
   } else if (message.type === "hit") {
     hud.showHit(message.headshot, message.blocked);

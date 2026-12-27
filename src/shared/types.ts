@@ -13,6 +13,8 @@ export const MAX_HORIZONTAL_SPEED = 18.5;
 export const STEP_HEIGHT = 0.5;
 export const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,6}$/;
 export const LADDER_CLIMB_SPEED = 6.5;
+export const MAX_SIGNALING_BYTES = 16 * 1024;
+export const MAX_VOICE_PCM_BASE64 = 12 * 1024;
 
 // --- Frag Grenade constants ---
 export const GRENADE_MAX_CARRIED = 2;
@@ -117,7 +119,9 @@ export type RtcSignalMessage =
   | { type: "rtc-offer"; targetId: string; sdp: string }
   | { type: "rtc-answer"; targetId: string; sdp: string }
   | { type: "rtc-ice"; targetId: string; candidate: string }
-  | { type: "rtc-state"; speaking: boolean; muted: boolean };
+  | { type: "rtc-state"; speaking: boolean; muted: boolean; deafened?: boolean };
+
+export type VoiceDataMessage = { type: "voice-data"; pcm: string };
 
 export type ClientMessage =
   | { type: "join"; name: string; classId: ClassId }
@@ -129,6 +133,7 @@ export type ClientMessage =
   | { type: "class"; classId: ClassId }
   | { type: "ping"; t: number }
   | { type: "pong"; id: number }
+  | VoiceDataMessage
   | RtcSignalMessage;
 
 export interface PhysicsState {
@@ -196,6 +201,7 @@ export interface PlayerState {
   botTargetSeenSince: number;
   speaking: boolean;
   voiceMuted: boolean;
+  voiceDeafened: boolean;
   lastKiller: string;
   lastWeapon: string;
   ads: boolean;
@@ -282,7 +288,8 @@ export type ServerMessage =
   | { type: "rtc-offer"; fromId: string; sdp: string }
   | { type: "rtc-answer"; fromId: string; sdp: string }
   | { type: "rtc-ice"; fromId: string; candidate: string }
-  | { type: "rtc-state"; fromId: string; speaking: boolean; muted: boolean }
+  | { type: "rtc-state"; fromId: string; speaking: boolean; muted: boolean; deafened: boolean }
+  | { type: "voice-data"; fromId: string; pcm: string }
   | { type: "error"; message: string };
 
 export const clamp = (value: number, min: number, max: number): number =>
