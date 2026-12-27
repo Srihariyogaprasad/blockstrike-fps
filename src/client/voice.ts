@@ -6,8 +6,11 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 const FALLBACK_TIMEOUT_MS = 4_000;
-const LOCAL_VAD_THRESHOLD = 0.02;
-const REMOTE_VAD_THRESHOLD = 0.015;
+// Deliberately low: phone mics are quiet, and byte-domain RMS noise floor is ~0.004.
+const LOCAL_VAD_THRESHOLD = 0.01;
+const REMOTE_VAD_THRESHOLD = 0.008;
+const RELAY_RX_WINDOW_MS = 10_000;
+const P2P_AUDIO_FRESH_MS = 1_500;
 const LOCAL_VAD_HOLD_MS = 220;
 const RELAY_SAMPLE_RATE = 16_000;
 const RELAY_CHUNK_MS = 100;
@@ -36,6 +39,10 @@ interface PeerState {
   analyser: AnalyserNode | null;
   source: MediaStreamAudioSourceNode | null;
   closed: boolean;
+  renegotiationPending: boolean;
+  lastP2PAudioAt: number;
+  lastRelayRxAt: number;
+  relayRxUntil: number;
 }
 
 interface RelayPlaybackState {
@@ -48,6 +55,14 @@ export interface VoicePeerStats {
   connected: number;
   p2p: number;
   relay: number;
+}
+
+export interface VoiceStateSnapshot {
+  micEnabled: boolean;
+  speakerMuted: boolean;
+  localSpeaking: boolean;
+  needsUnlock: boolean;
+  diagnostics: string;
 }
 
 function encodePcmBase64(samples: Int16Array): string {
@@ -145,6 +160,39 @@ export class VoiceChatManager {
     return this.autoplayBlocked;
   }
 
+  /** Single source of truth for every mic/speaker button in HUD, pause, and lobby. */
+  getState(): VoiceStateSnapshot {
+    return {
+      micEnabled: this.micEnabled,
+      speakerMuted: this.speakerMuted,
+      localSpeaking: this.isLocalSpeaking,
+      needsUnlock: this.needsAudioUnlock,
+      diagnostics: this.getDiagnostics(),
+    };
+  }
+
+  /** Compact per-peer direction badge, e.g. "P2P TX·RX" or "RELAY TX·RX". */
+  getDiagnostics(): string {
+    if (this.peers.size === 0) return "";
+    const now = performance.now();
+    let anyP2p = false;
+    let anyRelay = false;
+    let anyTx = false;
+    let anyRx = false;
+    for (const peer of this.peers.values()) {
+      if (peer.closed) continue;
+      const relayRxActive = now < peer.relayRxUntil;
+      const relayPath = peer.relayMode || relayRxActive;
+      if (peer.connected && !relayPath) anyP2p = true;
+      if (relayPath) anyRelay = true;
+      if (this.micEnabled && (peer.connected || this.needsRelayTx())) anyTx = true;
+      if ((peer.connected && now - peer.lastP2PAudioAt < P2P_AUDIO_FRESH_MS) || relayRxActive) anyRx = true;
+    }
+    const mode = anyP2p && anyRelay ? "Mixed" : anyRelay ? "RELAY" : "P2P";
+    const dir = anyTx && anyRx ? "TX·RX" : anyTx ? "TX" : anyRx ? "RX" : "···";
+    return `${mode} ${dir}`;
+  }
+
   getPeerStats(): VoicePeerStats {
     let p2p = 0;
     let relay = 0;
@@ -222,7 +270,11 @@ export class VoiceChatManager {
       this.localVadHoldUntil = 0;
       this.setupLocalAnalyser(this.localStream);
       this.startMeter();
-      if (this.hasRelayPeer()) this.ensureRelayCapture();
+      // Start capture whenever peers exist (not only after a local fallback):
+      // mobile browsers only fire capture callbacks with a live
+      // source -> processor -> gain(0) -> destination graph, and the far
+      // side may need relay before our own P2P state reports failure.
+      if (this.peers.size > 0) this.ensureRelayCapture();
 
       const attachTasks: Promise<void>[] = [];
       for (const peer of this.peers.values()) attachTasks.push(this.attachMicToPeer(peer));
@@ -247,40 +299,58 @@ export class VoiceChatManager {
   }
 
   disableMic(): void {
+    // Stop relay TX first so no PCM packet can leak out after mute.
+    this.stopRelayCapture();
     this.micEnabled = false;
     this.localSpeaking = false;
     this.localVadHoldUntil = 0;
-    // Keep the captured track alive (disabled) so toggling ON is instant with zero renegotiation.
+    this.lastVoiceSentAt = 0;
+    // Keep the captured track alive (disabled) so toggling ON is instant.
     if (this.localTrack) this.localTrack.enabled = false;
-    this.stopRelayCapture();
+    for (const peer of this.peers.values()) {
+      if (peer.closed) continue;
+      for (const sender of peer.pc.getSenders()) {
+        if (sender.track?.kind === "audio") sender.track.enabled = false;
+      }
+    }
     this.sendRtcState();
     this.onStateChange();
   }
 
   toggleSpeakerMute(): boolean {
     this.speakerMuted = !this.speakerMuted;
+    // Resume synchronously inside the tap/key gesture (mobile autoplay rules).
+    const ctx = this.ensureAudioContext();
+    if (ctx?.state === "suspended") void ctx.resume().catch(() => undefined);
+    const gain = ctx ? this.ensureVoiceOutputGain(ctx) : null;
+    // Silence BOTH paths at once: WebRTC <audio> elements and relay Web Audio gain.
     for (const peer of this.peers.values()) {
       peer.audio.muted = this.speakerMuted;
+      if (!this.speakerMuted) this.tryPlayAudio(peer.audio);
     }
-    if (this.voiceOutputGain && this.audioCtx) {
+    if (gain && ctx) {
       try {
-        this.voiceOutputGain.gain.setValueAtTime(this.speakerMuted ? 0 : 1, this.audioCtx.currentTime);
+        gain.gain.setValueAtTime(this.speakerMuted ? 0 : 1, ctx.currentTime);
       } catch {
-        this.voiceOutputGain.gain.value = this.speakerMuted ? 0 : 1;
+        gain.gain.value = this.speakerMuted ? 0 : 1;
       }
     }
-    if (!this.speakerMuted) this.unlockPlayback();
+    if (this.speakerMuted) {
+      for (const id of [...this.relayPlayback.keys()]) this.clearRelayPlayback(id);
+    }
     this.sendRtcState();
     this.onStateChange();
     return this.speakerMuted;
   }
 
-  /** Must be called from a user gesture (PLAY click, Mic/Speaker tap, etc.). */
+  /**
+   * Must be called synchronously from a user gesture (PLAY click, Mic tap,
+   * key press). Creates/resumes the playback AudioContext immediately so
+   * both <audio> elements and WebSocket relay playback can sound.
+   */
   unlockPlayback(): void {
-    const ctx = this.ensureAudioContext();
-    if (ctx && ctx.state === "suspended") {
-      void ctx.resume().catch(() => undefined);
-    }
+    const ctx = this.resumeAudioContextSync();
+    if (ctx) this.ensureVoiceOutputGain(ctx);
     this.autoplayBlocked = false;
     let attempted = false;
     for (const peer of this.peers.values()) {
@@ -289,6 +359,15 @@ export class VoiceChatManager {
       this.tryPlayAudio(peer.audio);
     }
     if (attempted) this.onStateChange();
+  }
+
+  private resumeAudioContextSync(): AudioContext | null {
+    const ctx = this.ensureAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      // Intentionally not awaited: resume() must be invoked inside the gesture.
+      void ctx.resume().catch(() => this.markAutoplayBlocked());
+    }
+    return ctx;
   }
 
   syncPeers(humanIds: string[]): void {
@@ -314,6 +393,7 @@ export class VoiceChatManager {
       const peer = this.ensurePeer(id);
       if (this.localId > id) void this.createAndSendOffer(peer);
     }
+    if (this.micEnabled && this.peers.size > 0) this.ensureRelayCapture();
   }
 
   removePeer(id: string): void {
@@ -345,6 +425,9 @@ export class VoiceChatManager {
         await pc.setRemoteDescription({ type: "offer", sdp });
       }
       if (peer.closed) return;
+      // Responder must answer sendrecv too, even when joining with Mic OFF,
+      // otherwise the phone's later replaceTrack has no negotiated sender.
+      this.enforceSendrecv(peer);
       await this.flushPendingCandidates(peer);
       const answer = await pc.createAnswer();
       if (peer.closed) return;
@@ -418,14 +501,30 @@ export class VoiceChatManager {
     if (pcm.length === 0 || pcm.length > MAX_VOICE_PCM_BASE64) return;
     const peer = this.peers.get(fromId);
     if (peer?.closed) return;
-    // If our direct P2P link to this sender is healthy, ignore duplicated relay audio.
-    if (peer && peer.connected && !peer.relayMode) return;
+    const now = performance.now();
+    // Symmetric dedupe: only drop relay audio when *this* peer's P2P audio is
+    // actually arriving right now. The old rule dropped phone relay audio on
+    // the laptop whenever the laptop locally believed P2P was "connected",
+    // causing one-way Phone -> Laptop silence. If we cannot hear the peer
+    // over P2P, relay is the only working path and must be accepted.
+    const p2pAudioFresh = peer !== undefined && peer.connected
+      && now - peer.lastP2PAudioAt < P2P_AUDIO_FRESH_MS;
+    if (p2pAudioFresh) return;
     const samples = decodePcmBase64(pcm);
     if (!samples) return;
-    if (pcmRms(samples) > REMOTE_VAD_THRESHOLD) {
-      this.relaySpeakingUntil.set(fromId, performance.now() + 350);
+    // This sender needs relay from us too: remember it so our TX capture
+    // starts sending voice-data back (both directions relay together).
+    if (peer) {
+      peer.lastRelayRxAt = now;
+      peer.relayRxUntil = now + RELAY_RX_WINDOW_MS;
     }
+    if (pcmRms(samples) > REMOTE_VAD_THRESHOLD) {
+      this.relaySpeakingUntil.set(fromId, now + 350);
+    }
+    if (this.micEnabled && this.peers.size > 0) this.ensureRelayCapture();
+    if (this.audioCtx?.state === "suspended") this.markAutoplayBlocked();
     this.scheduleRelayPlayback(fromId, samples);
+    this.onStateChange();
   }
 
   teardownAll(): void {
@@ -467,6 +566,12 @@ export class VoiceChatManager {
 
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const transceiver = pc.addTransceiver("audio", { direction: "sendrecv" });
+    // Explicit on BOTH initiator and responder (never recvonly/inactive).
+    try {
+      transceiver.direction = "sendrecv";
+    } catch {
+      // Direction is already sendrecv from addTransceiver options.
+    }
     const audio = document.createElement("audio");
     audio.autoplay = true;
     audio.setAttribute("playsinline", "");
@@ -494,6 +599,10 @@ export class VoiceChatManager {
       analyser: null,
       source: null,
       closed: false,
+      renegotiationPending: false,
+      lastP2PAudioAt: 0,
+      lastRelayRxAt: 0,
+      relayRxUntil: 0,
     };
     this.peers.set(id, peer);
 
@@ -531,6 +640,13 @@ export class VoiceChatManager {
 
     pc.onconnectionstatechange = () => this.handlePeerConnectionChange(peer);
     pc.oniceconnectionstatechange = () => this.handlePeerConnectionChange(peer);
+    pc.onsignalingstatechange = () => {
+      if (peer.closed) return;
+      if (pc.signalingState === "stable" && peer.renegotiationPending) {
+        peer.renegotiationPending = false;
+        void this.createAndSendOffer(peer);
+      }
+    };
 
     peer.fallbackTimer = window.setTimeout(() => {
       peer.fallbackTimer = null;
@@ -540,11 +656,31 @@ export class VoiceChatManager {
     return peer;
   }
 
+  private enforceSendrecv(peer: PeerState): boolean {
+    let changed = false;
+    try {
+      for (const entry of peer.pc.getTransceivers()) {
+        const isAudio = entry.sender.track?.kind === "audio"
+          || entry.receiver.track?.kind === "audio"
+          || entry === peer.transceiver;
+        if (!isAudio) continue;
+        if (entry.direction !== "sendrecv") {
+          entry.direction = "sendrecv";
+          changed = true;
+        }
+      }
+    } catch {
+      // Setting direction can throw on a closed pc; renegotiation covers it.
+    }
+    return changed;
+  }
+
   private async attachMicToPeer(peer: PeerState): Promise<void> {
     if (peer.closed || !this.localTrack) return;
     try {
       const transceivers = peer.pc.getTransceivers();
-      let audioTransceiver = transceivers.find((entry) => entry.receiver.track?.kind === "audio")
+      let audioTransceiver = transceivers.find((entry) => entry === peer.transceiver)
+        ?? transceivers.find((entry) => entry.receiver.track?.kind === "audio")
         ?? transceivers.find((entry) => entry.sender.track?.kind === "audio")
         ?? null;
       let created = false;
@@ -553,12 +689,32 @@ export class VoiceChatManager {
         peer.transceiver = audioTransceiver;
         created = true;
       }
+      try {
+        audioTransceiver.direction = "sendrecv";
+      } catch {
+        // Already sendrecv.
+      }
+      const senderTrackBefore = audioTransceiver.sender.track;
+      const directionBefore = audioTransceiver.currentDirection;
       await audioTransceiver.sender.replaceTrack(this.localTrack);
-      if (created && !peer.closed && peer.pc.signalingState === "stable") {
+      // Critical asymmetry fix: replaceTrack(null -> track) on a transceiver
+      // negotiated while Mic was OFF (especially the responder/phone side)
+      // silently sends nothing in Chrome/Safari unless a fresh offer
+      // re-negotiates the m-line as sendrecv with an active sender.
+      const needsOffer = created
+        || senderTrackBefore !== this.localTrack
+        || directionBefore === "recvonly"
+        || directionBefore === "inactive"
+        || (directionBefore === null && senderTrackBefore === null && peer.connected);
+      if (!needsOffer || peer.closed) return;
+      if (peer.pc.signalingState === "stable") {
         await this.createAndSendOffer(peer);
+      } else {
+        peer.renegotiationPending = true;
       }
     } catch {
       // Keep the call alive; relay fallback covers any negotiation failure.
+      peer.renegotiationPending = true;
     }
   }
 
@@ -612,7 +768,9 @@ export class VoiceChatManager {
       const changed = !peer.connected || peer.relayMode;
       peer.connected = true;
       peer.relayMode = false;
-      if (!this.hasRelayPeer()) this.stopRelayCapture();
+      // Do NOT stop relay capture just because our P2P looks connected:
+      // the far side may still depend on relay (asymmetric NAT view).
+      // Relay RX/TX symmetry is driven by needsRelayTx() + receiver dedupe.
       if (changed) this.onStateChange();
       return;
     }
@@ -637,9 +795,19 @@ export class VoiceChatManager {
     if (changed) this.onStateChange();
   }
 
-  private hasRelayPeer(): boolean {
+  /**
+   * True when we must also transmit voice-data: local fallback, the peer
+   * asked for relay by sending us voice-data, or P2P has not connected yet.
+   * Receivers dedupe relay against freshly-heard P2P audio, so sending
+   * during negotiation is safe and closes the one-way gap.
+   */
+  private needsRelayTx(): boolean {
+    const now = performance.now();
     for (const peer of this.peers.values()) {
-      if (!peer.closed && peer.relayMode && !peer.connected) return true;
+      if (peer.closed) continue;
+      if (peer.relayMode) return true;
+      if (now < peer.relayRxUntil) return true;
+      if (!peer.connected) return true;
     }
     return false;
   }
@@ -677,18 +845,22 @@ export class VoiceChatManager {
     }
     peer.audio.srcObject = null;
     peer.audio.remove();
+    peer.pc.onsignalingstatechange = null;
     this.peers.delete(id);
     this.clearRelayPlayback(id);
     this.relaySpeakingUntil.delete(id);
     this.remoteSpeaking.delete(id);
-    if (!this.hasRelayPeer()) this.stopRelayCapture();
+    if (this.peers.size === 0) this.stopRelayCapture();
   }
 
   private ensureAudioContext(): AudioContext | null {
     if (this.audioCtx && this.audioCtx.state !== "closed") return this.audioCtx;
-    if (typeof window === "undefined" || !window.AudioContext) return null;
+    if (typeof window === "undefined") return null;
+    const Ctor = window.AudioContext
+      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
     try {
-      this.audioCtx = new window.AudioContext();
+      this.audioCtx = new Ctor();
       this.voiceOutputGain = null;
       return this.audioCtx;
     } catch {
@@ -793,7 +965,7 @@ export class VoiceChatManager {
       silentGain.gain.value = 0;
       const sampleRate = ctx.sampleRate;
       processor.onaudioprocess = (event) => {
-        if (!this.micEnabled || !this.hasRelayPeer()) return;
+        if (!this.micEnabled) return;
         try {
           this.processRelayInput(event.inputBuffer.getChannelData(0), sampleRate);
         } catch {
@@ -858,7 +1030,7 @@ export class VoiceChatManager {
     const level = Math.sqrt(sum / input.length);
     this.updateLocalSpeaking(level);
 
-    if (!this.hasRelayPeer() || !this.localSpeaking) {
+    if (!this.needsRelayTx() || !this.localSpeaking) {
       this.resetRelayEncoder();
       return;
     }
@@ -883,7 +1055,7 @@ export class VoiceChatManager {
   }
 
   private flushRelayChunk(): void {
-    if (!this.micEnabled || !this.localSpeaking || !this.hasRelayPeer()) return;
+    if (!this.micEnabled || !this.localSpeaking || !this.needsRelayTx()) return;
     const now = performance.now();
     if (now - this.lastVoiceSentAt < RELAY_MIN_SEND_INTERVAL_MS) return;
     this.lastVoiceSentAt = now;
@@ -1000,6 +1172,7 @@ export class VoiceChatManager {
         if (peer.closed) continue;
         if (peer.analyser) {
           peer.levelSpeaking = this.measureLevel(peer.analyser) > REMOTE_VAD_THRESHOLD;
+          if (peer.levelSpeaking) peer.lastP2PAudioAt = performance.now();
         } else {
           peer.levelSpeaking = false;
         }

@@ -209,7 +209,8 @@ export class GameAudio {
 
   private ensureContext(): void {
     if (typeof window === "undefined" || this.context || this.unavailable) return;
-    const AudioContextConstructor = window.AudioContext;
+    const AudioContextConstructor = window.AudioContext
+      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextConstructor) {
       this.unavailable = true;
       console.warn("Web Audio is unavailable; BLOCKSTRIKE will continue without sound.");

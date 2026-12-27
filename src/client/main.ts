@@ -98,14 +98,13 @@ const voice = new VoiceChatManager(
 function buildVoiceStatus(): string {
   const stats = voice.getPeerStats();
   if (stats.total === 0) return "";
-  const mode = stats.p2p > 0 && stats.relay > 0 ? "Mixed"
-    : stats.relay > 0 ? "Relay" : "P2P";
   const humans = stats.total + 1;
   const connectedHumans = stats.connected + 1;
-  if (stats.connected === stats.total) {
-    return `Voice: ${humans} connected (${mode})`;
-  }
-  return `Voice: ${connectedHumans}/${humans} connected (${mode})`;
+  const diag = voice.getState().diagnostics;
+  const count = stats.connected === stats.total
+    ? `Voice: ${humans} connected`
+    : `Voice: ${connectedHumans}/${humans} connected`;
+  return diag ? `${count} (${diag})` : count;
 }
 
 function syncVoiceHud(): void {
@@ -113,12 +112,15 @@ function syncVoiceHud(): void {
   for (const player of network.players) {
     if (player.speaking || voice.isPlayerSpeaking(player.id)) speakingIds.add(player.id);
   }
+  // Every mic/speaker button (HUD, pause, lobby, mobile) renders from this
+  // single snapshot so labels can never disagree with the audio paths.
+  const state = voice.getState();
   hud.setVoiceState(
-    voice.isMicEnabled,
-    voice.isSpeakerMuted,
+    state.micEnabled,
+    state.speakerMuted,
     speakingIds,
     buildVoiceStatus(),
-    voice.needsAudioUnlock,
+    state.needsUnlock,
   );
   renderer.setSpeakingIds(speakingIds);
 }
@@ -147,6 +149,9 @@ const hud = new GameHud(hudRoot, audio, {
   settingsChanged: (settings) => {
     playerSettings = settings;
     saveSettings(settings);
+    // SFX mute single source of truth: settings.muted -> master gain (0/volume).
+    audio.setMuted(settings.muted);
+    audio.setMasterVolume(settings.masterVolume / 100);
     input.setSensitivity(settings.lookSensitivity, settings.adsSensitivity, settings.fireDragSensitivity);
     renderer.setTimeOfDay(settings.timeOfDay);
     renderer.setBaseFov(settings.fov);
@@ -164,7 +169,15 @@ const hud = new GameHud(hudRoot, audio, {
   },
 }, playerSettings);
 
+let lastMicToggleAt = -Infinity;
+let lastSpeakerToggleAt = -Infinity;
+
 async function toggleMicWithToast(): Promise<void> {
+  // Debounce duplicate synthetic events: one tap must toggle exactly once.
+  const now = performance.now();
+  if (now - lastMicToggleAt < 300) return;
+  lastMicToggleAt = now;
+  // Resume both AudioContexts synchronously inside the tap/key gesture.
   audio.unlock();
   voice.unlockPlayback();
   const wasEnabled = voice.isMicEnabled;
@@ -175,6 +188,9 @@ async function toggleMicWithToast(): Promise<void> {
 }
 
 function toggleSpeakerWithToast(): void {
+  const now = performance.now();
+  if (now - lastSpeakerToggleAt < 300) return;
+  lastSpeakerToggleAt = now;
   audio.unlock();
   voice.unlockPlayback();
   const muted = voice.toggleSpeakerMute();

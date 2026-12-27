@@ -94,6 +94,7 @@ export class GameHud {
   private touchSwapButton: HTMLButtonElement | null = null;
   private touchMuteButton: HTMLButtonElement | null = null;
   private touchMicButton: HTMLButtonElement | null = null;
+  private settingsMuteButton: HTMLButtonElement | null = null;
   private touchGrenadeButton: HTMLButtonElement | null = null;
   private rotateOverlay: HTMLDivElement | null = null;
   private speakingIds: Set<string> = new Set();
@@ -839,6 +840,7 @@ export class GameHud {
     muteRow.append(element("span", "setting-label", "MUTE AUDIO"));
     const mute = element("button", "setting-toggle", "SOUND ON");
     mute.type = "button";
+    this.settingsMuteButton = mute;
     mute.addEventListener("click", () => this.toggleMute());
     muteRow.append(mute);
     panel.append(muteRow);
@@ -918,8 +920,8 @@ export class GameHud {
     selectors[0]!.value = this.settings.timeOfDay;
     selectors[1]!.value = this.settings.crosshairColor;
     const mutedLabel = this.settings.muted ? "SOUND OFF" : "SOUND ON";
-    const muteToggle = this.settingsOverlay.querySelector<HTMLButtonElement>(".setting-toggle");
-    if (muteToggle) muteToggle.textContent = mutedLabel;
+    // Stored reference: ".setting-toggle" also matches the aim-assist toggle.
+    if (this.settingsMuteButton) this.settingsMuteButton.textContent = mutedLabel;
     const aimAssistToggle = this.settingsOverlay.querySelector<HTMLButtonElement>(".aim-assist-toggle");
     if (aimAssistToggle) {
       aimAssistToggle.textContent = this.settings.mobileAimAssist ? "ON" : "OFF";
@@ -994,27 +996,40 @@ export class GameHud {
       const lookZone = element("div", "touch-look-zone");
       lookZone.dataset.touchAction = "look";
       const utility = element("div", "mobile-utilities");
-      const utilityButton = (label: string, className: string, action: () => void): HTMLButtonElement => {
+      const utilityButton = (
+        label: string, className: string, action: () => void, bindClick = true,
+      ): HTMLButtonElement => {
         const button = element("button", `mobile-utility ${className}`, label);
         button.type = "button";
-        button.addEventListener("click", action);
+        if (bindClick) button.addEventListener("click", action);
         return button;
+      };
+      // Single-handler rule for mute toggles on touch: pointerup ONLY
+      // (with preventDefault to suppress the synthetic click). Binding both
+      // touchend/click or pointerup+click toggles twice per tap.
+      const bindSingleTouchToggle = (button: HTMLButtonElement, action: () => void): void => {
+        button.addEventListener("pointerup", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          action();
+        });
+        button.addEventListener("pointerdown", (event) => event.stopPropagation());
+        button.addEventListener("touchstart", (event) => event.stopPropagation(), { passive: true });
+        button.addEventListener("touchmove", (event) => event.stopPropagation(), { passive: true });
+        button.addEventListener("touchend", (event) => event.stopPropagation(), { passive: true });
+        button.addEventListener("touchcancel", (event) => event.stopPropagation(), { passive: true });
       };
       const scores = utilityButton("SCORES", "touch-scores", () => this.showScoreboard(!this.scoreboardHeld));
       const menu = utilityButton("MENU", "touch-menu", () => {
         this.setPaused(!this.paused);
         this.callbacks.pause(this.paused);
       });
-      const mute = utilityButton("SOUND ON", "touch-mute", () => this.toggleMute());
-      const mic = utilityButton("MIC OFF", "touch-mic", () => this.callbacks.toggleMic());
+      const mute = utilityButton("SOUND ON", "touch-mute", () => this.toggleMute(), false);
+      bindSingleTouchToggle(mute, () => this.toggleMute());
+      const mic = utilityButton("MIC OFF", "touch-mic", () => this.callbacks.toggleMic(), false);
       mic.setAttribute("aria-label", "Toggle microphone");
       mic.title = "Toggle microphone";
-      for (const evt of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) {
-        mic.addEventListener(evt, (event) => event.stopPropagation(), { passive: true });
-      }
-      for (const evt of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"] as const) {
-        mic.addEventListener(evt, (event) => event.stopPropagation());
-      }
+      bindSingleTouchToggle(mic, () => this.callbacks.toggleMic());
       const grenade = utilityButton("💣 1", "touch-grenade", () => this.callbacks.throwGrenade());
       grenade.setAttribute("aria-label", "Throw frag grenade");
       this.touchMuteButton = mute;
@@ -1057,6 +1072,9 @@ export class GameHud {
   };
 
   private toggleMute(): void {
+    // Create/resume the SFX AudioContext synchronously in the tap gesture,
+    // then flip the single muted flag that drives every SFX button label.
+    this.audio.unlock();
     this.settings = { ...this.settings, muted: !this.settings.muted };
     this.audio.setMuted(this.settings.muted);
     this.refreshSettingLabels();

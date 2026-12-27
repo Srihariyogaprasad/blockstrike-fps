@@ -1341,6 +1341,10 @@ export class GameRoom {
   }
 
   private relayVoiceData(sender: PlayerState, pcm: string): void {
+    // Symmetric both directions: same checks regardless of which device type
+    // (phone/laptop) is sending. Never relay bots or a muted mic (leak guard).
+    if (sender.bot || sender.voiceMuted) return;
+    if (!pcm || pcm.length === 0 || pcm.length > 12 * 1024) return;
     for (const { socket, player } of this.clients.values()) {
       if (player.id === sender.id || player.bot) continue;
       if (player.voiceDeafened) continue;
