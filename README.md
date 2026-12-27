@@ -44,4 +44,6 @@ Choose **CREATE PRIVATE ROOM** on the start screen to generate and copy a five-c
 
 ## Controls
 
-WASD to move, Space to jump, Shift/C to slide, right mouse button to aim, left mouse button to fire, R to reload, and Tab to show the scoreboard.
+WASD to move, Space to jump, Shift/C to slide, right mouse button to aim, left mouse button to fire, R to reload, and Q/F or the mouse wheel to swap between the primary gun and combat knife. Tab shows the scoreboard and Esc opens the pause menu. Mobile uses a movement joystick and exactly three combat buttons (GUN/KNIFE, FIRE/ATTACK, JUMP); dragging FIRE/ATTACK also aims, and a quick joystick tap slides.
+
+Open **Settings** from the start screen or pause menu to tune look, ADS, and mobile fire-drag sensitivity; FOV; master volume and mute; crosshair color; arena lighting; and mobile-only aim assist. Settings are saved locally in the browser. Choose Day, Sunset, Night, or Auto Cycle from Settings, or use the start-screen time pill to cycle presets quickly. Remote players are rendered from a short timestamped interpolation buffer; shots include that rendered time so the server can validate against the same target positions with a strict rewind limit.

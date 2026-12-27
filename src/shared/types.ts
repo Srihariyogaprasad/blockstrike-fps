@@ -17,6 +17,7 @@ export type Vec3 = { x: number; y: number; z: number };
 export type AABB = { min: Vec3; max: Vec3; material: "floor" | "wall" | "cover" | "crate" | "platform" };
 export type MatchPhase = "PLAYING" | "ENDED";
 export type ClassId = "triggerman" | "hunter" | "runner";
+export type WeaponSlot = "primary" | "knife";
 
 export interface InputPacket {
   type: "input";
@@ -34,12 +35,15 @@ export interface ShootPacket {
   type: "shoot";
   yaw: number;
   pitch: number;
+  renderServerTime: number;
+  ads: boolean;
 }
 
 export type ClientMessage =
   | { type: "join"; name: string; classId: ClassId }
   | InputPacket
   | ShootPacket
+  | { type: "weapon"; slot: WeaponSlot }
   | { type: "reload" }
   | { type: "class"; classId: ClassId }
   | { type: "ping"; t: number }
@@ -73,7 +77,12 @@ export interface PlayerState {
   streak: number;
   ammo: number;
   reloadingUntil: number;
+  respawnAt: number;
+  weaponSlot: WeaponSlot;
+  lastWeaponSwitchAt: number;
+  lastKnifeAt: number;
   lastShotAt: number;
+  shotBloom: number;
   lastDamageAt: number;
   spawnedAt: number;
   deadUntil: number;
@@ -103,8 +112,14 @@ export interface PlayerState {
 export interface HistoryFrame {
   time: number;
   position: Vec3;
+  velocity: Vec3;
+  yaw: number;
+  pitch: number;
   crouching: boolean;
+  isSliding: boolean;
+  onGround: boolean;
   alive: boolean;
+  spawnedAt: number;
 }
 
 export interface PublicPlayer {
@@ -123,6 +138,7 @@ export interface PublicPlayer {
   headshots: number;
   streak: number;
   ammo: number;
+  weaponSlot: WeaponSlot;
   reloading: boolean;
   reloadProgress: number;
   alive: boolean;
@@ -149,13 +165,19 @@ export interface KillEvent {
 }
 
 export type ServerMessage =
-  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number }
+  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number; serverTime: number }
   | { type: "snapshot"; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number }
   | { type: "playerJoined"; player: PublicPlayer }
   | { type: "playerLeft"; id: string }
-  | { type: "shot"; shooterId: string; origin: Vec3; end: Vec3; hit: boolean; wallHit: boolean; bot: boolean; classId: ClassId }
-  | { type: "hit"; headshot: boolean; damage: number }
-  | { type: "damage"; damage: number; headshot: boolean; source: Vec3 }
+  | {
+      type: "shot"; shooterId: string; origin: Vec3; end: Vec3; hitPoint: Vec3;
+      hitEntityId: string | null; hit: boolean; wallHit: boolean; bot: boolean;
+      classId: ClassId; weaponSlot: WeaponSlot; damage: number; headshot: boolean;
+      blocked: "shield" | null; isKill: boolean; remainingHp: number | null;
+    }
+  | { type: "hit"; headshot: boolean; damage: number; weaponSlot: WeaponSlot; blocked: "shield" | null; isKill: boolean }
+  | { type: "damage"; damage: number; headshot: boolean; source: Vec3; hitPoint: Vec3; weaponSlot: WeaponSlot }
+  | { type: "ammo"; ammo: number; reloading: boolean; reloadProgress: number }
   | { type: "kill"; event: KillEvent }
   | { type: "matchEnd"; podium: PublicPlayer[]; timeLeft: number }
   | { type: "matchStart"; timeLeft: number }

@@ -306,8 +306,16 @@ function validateMessage(value: unknown): ClientMessage | null {
         yaw: wrapNumber(message.yaw), pitch: clampNumber(message.pitch, -1.55, 1.55),
       };
     case "shoot":
-      if (keys !== "pitch,type,yaw" || !finite(message.yaw) || !finite(message.pitch)) return null;
-      return { type: "shoot", yaw: wrapNumber(message.yaw), pitch: clampNumber(message.pitch, -1.55, 1.55) };
+      if (keys !== "ads,pitch,renderServerTime,type,yaw" || !finite(message.yaw) || !finite(message.pitch)
+        || !finite(message.renderServerTime) || typeof message.ads !== "boolean") return null;
+      return {
+        type: "shoot", yaw: wrapNumber(message.yaw),
+        pitch: clampNumber(message.pitch, -1.55, 1.55),
+        renderServerTime: message.renderServerTime, ads: message.ads,
+      };
+    case "weapon":
+      return keys === "slot,type" && (message.slot === "primary" || message.slot === "knife")
+        ? { type: "weapon", slot: message.slot } : null;
     case "reload":
       return keys === "type" ? { type: "reload" } : null;
     case "class":

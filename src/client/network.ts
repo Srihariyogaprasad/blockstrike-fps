@@ -1,8 +1,9 @@
 import { stepPlayerPhysics } from "../shared/physics";
-import { clamp, isValidRoomCode, type ClassId, type InputPacket, type PhysicsState, type PublicPlayer, type ServerMessage } from "../shared/types";
+import { clamp, isValidRoomCode, type ClassId, type InputPacket, type PhysicsState, type PublicPlayer, type ServerMessage, type WeaponSlot } from "../shared/types";
 import type { InputSnapshot } from "./input";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
+const REMOTE_RENDER_DELAY_MS = 100;
 
 function makePhysics(player: PublicPlayer): PhysicsState {
   return {
@@ -23,6 +24,8 @@ export class NetworkClient {
   private classId: ClassId = "triggerman";
   private roomCode: string | null = null;
   private activeClassId: ClassId = "triggerman";
+  private activeWeaponSlot: WeaponSlot = "primary";
+  private lastWeaponSwitchAt = -Infinity;
   private playerId: string | null = null;
   private sequence = 0;
   private pendingInputs: InputPacket[] = [];
@@ -32,6 +35,8 @@ export class NetworkClient {
   private reconnectAttempts = 0;
   private stopped = false;
   private playerList: PublicPlayer[] = [];
+  private serverTimeOffset = 0;
+  private hasServerTimeOffset = false;
 
   constructor(
     private readonly onMessage: (message: ServerMessage) => void,
@@ -51,6 +56,14 @@ export class NetworkClient {
     return this.playerList;
   }
 
+  get estimatedServerTime(): number {
+    return Date.now() + this.serverTimeOffset;
+  }
+
+  get renderServerTime(): number {
+    return this.estimatedServerTime - REMOTE_RENDER_DELAY_MS;
+  }
+
   get predictedPosition(): { x: number; y: number; z: number } | null {
     return this.prediction ? { ...this.prediction.position } : null;
   }
@@ -59,10 +72,17 @@ export class NetworkClient {
     return this.classId;
   }
 
+  get weaponSlot(): WeaponSlot {
+    return this.activeWeaponSlot;
+  }
+
   connect(name: string, classId: ClassId, roomCode: string | null): void {
     this.name = name;
     this.classId = classId;
     this.roomCode = roomCode;
+    this.lastWeaponSwitchAt = -Infinity;
+    this.serverTimeOffset = 0;
+    this.hasServerTimeOffset = false;
     this.stopped = false;
     this.reconnectAttempts = 0;
     this.openSocket();
@@ -77,12 +97,20 @@ export class NetworkClient {
     if (!this.isConnected) return;
     const packet: InputPacket = { type: "input", seq: ++this.sequence, ...input };
     this.pendingInputs.push(packet);
-    if (this.prediction) stepPlayerPhysics(this.prediction, packet, this.activeClassId);
+    if (this.prediction) stepPlayerPhysics(this.prediction, packet, this.activeClassId, undefined, this.activeWeaponSlot);
     this.send(packet);
   }
 
-  shoot(yaw: number, pitch: number): void {
-    this.send({ type: "shoot", yaw, pitch });
+  shoot(yaw: number, pitch: number, ads: boolean): void {
+    this.send({ type: "shoot", yaw, pitch, ads, renderServerTime: this.renderServerTime });
+  }
+
+  toggleWeapon(): void {
+    const now = performance.now();
+    if (now - this.lastWeaponSwitchAt < 180) return;
+    this.lastWeaponSwitchAt = now;
+    this.activeWeaponSlot = this.activeWeaponSlot === "primary" ? "knife" : "primary";
+    this.send({ type: "weapon", slot: this.activeWeaponSlot });
   }
 
   reload(): void {
@@ -149,22 +177,32 @@ export class NetworkClient {
         this.onStatus("error");
       }
       if (message.type === "joined") {
+        this.observeServerTime(message.serverTime);
         this.playerId = message.id;
         this.playerList = message.players;
         const local = message.players.find((player) => player.id === this.playerId);
         if (local) {
           this.prediction = makePhysics(local);
           this.activeClassId = local.classId;
+          this.activeWeaponSlot = local.weaponSlot;
         }
         this.pendingInputs = [];
         this.sequence = 0;
       } else if (message.type === "snapshot") {
         this.playerList = message.players;
+        const local = message.players.find((player) => player.id === this.playerId);
+        this.observeServerTime(message.serverTime, local?.ping ?? 0);
         this.reconcile(message);
       } else if (message.type === "playerJoined") {
         this.playerList = [...this.playerList.filter((player) => player.id !== message.player.id), message.player];
       } else if (message.type === "playerLeft") {
         this.playerList = this.playerList.filter((player) => player.id !== message.id);
+      } else if (message.type === "ammo") {
+        if (this.playerId) {
+          this.playerList = this.playerList.map((player) => player.id === this.playerId
+            ? { ...player, ammo: message.ammo, reloading: message.reloading, reloadProgress: message.reloadProgress }
+            : player);
+        }
       } else if (message.type === "ping") {
         this.send({ type: "pong", id: message.id });
       }
@@ -174,6 +212,7 @@ export class NetworkClient {
       if (this.socket !== socket) return;
       this.playerId = null;
       this.prediction = null;
+      this.activeWeaponSlot = "primary";
       this.playerList = [];
       this.pendingInputs = [];
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
@@ -189,6 +228,7 @@ export class NetworkClient {
     const local = snapshot.players.find((player) => player.id === this.playerId);
     if (!local) return;
     this.activeClassId = local.classId;
+    this.activeWeaponSlot = local.weaponSlot;
     this.pendingInputs = this.pendingInputs.filter((input) => input.seq > snapshot.lastProcessedSeq);
     const authoritative = makePhysics(local);
     if (!this.prediction) {
@@ -213,7 +253,21 @@ export class NetworkClient {
       }
 
     }
-    for (const input of this.pendingInputs) stepPlayerPhysics(this.prediction, input, this.activeClassId);
+    for (const input of this.pendingInputs) {
+      stepPlayerPhysics(this.prediction, input, this.activeClassId, undefined, this.activeWeaponSlot);
+    }
+  }
+
+  private observeServerTime(serverTime: number, roundTripMs = 0): void {
+    if (!Number.isFinite(serverTime)) return;
+    const oneWayEstimate = clamp(roundTripMs / 2, 0, 110);
+    const observedOffset = serverTime + oneWayEstimate - Date.now();
+    if (!this.hasServerTimeOffset) {
+      this.serverTimeOffset = observedOffset;
+      this.hasServerTimeOffset = true;
+      return;
+    }
+    this.serverTimeOffset += clamp(observedOffset - this.serverTimeOffset, -30, 30) * 0.12;
   }
 
   private buildSocketUrl(): string {

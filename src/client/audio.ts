@@ -3,7 +3,11 @@ import type { ClassId } from "../shared/types";
 export class GameAudio {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private readonly panBuses = new Map<number, StereoPannerNode>();
   private muted = false;
+  private masterVolume = 0.75;
+  private shotPan = 0;
 
   get isMuted(): boolean {
     return this.muted;
@@ -18,53 +22,116 @@ export class GameAudio {
     }
   }
 
+  setMasterVolume(volume: number): void {
+    this.masterVolume = Math.min(1, Math.max(0, volume));
+    this.updateMasterGain();
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.updateMasterGain();
+  }
+
   toggleMute(): boolean {
-    this.muted = !this.muted;
-    if (this.master && this.context) {
-      this.master.gain.setTargetAtTime(this.muted ? 0 : 0.55, this.context.currentTime, 0.03);
-    }
+    this.setMuted(!this.muted);
     return this.muted;
   }
 
-  shot(classId: ClassId, distance = 0, remote = false): void {
+  shot(classId: ClassId, distance = 0, remote = false, pan = 0): void {
     this.ensureContext();
-    const attenuation = remote ? Math.max(0.035, 1 - distance / 55) ** 1.55 : 1;
-    const pitch = classId === "hunter" ? 115 : classId === "runner" ? 205 : 155;
-    this.tone(pitch, 0.13, "sawtooth", 0.22 * attenuation, pitch * 0.36);
-    this.noise(0.075, 0.15 * attenuation);
+    const attenuation = remote ? Math.max(0.035, 1 - distance / 58) ** 1.65 : 1;
+    this.shotPan = remote ? Math.min(1, Math.max(-1, pan)) : 0;
+    if (classId === "triggerman") {
+      this.tone(118, 0.16, "triangle", 0.19 * attenuation, 49);
+      this.noise(0.075, 0.18 * attenuation, 0, 2_600);
+      this.tone(1_780, 0.035, "sine", 0.045 * attenuation, 920, 0.012);
+      this.tone(72, 0.12, "sine", 0.07 * attenuation, 42, 0.055);
+    } else if (classId === "hunter") {
+      this.tone(76, 0.34, "sine", 0.28 * attenuation, 35);
+      this.noise(0.085, 0.22 * attenuation, 0, 5_200);
+      this.noise(0.045, 0.12 * attenuation, 0.018, 10_500);
+      this.tone(1_240, 0.045, "square", 0.065 * attenuation, 710, 0.36);
+      this.tone(780, 0.055, "triangle", 0.07 * attenuation, 490, 0.43);
+    } else {
+      this.tone(205, 0.065, "triangle", 0.13 * attenuation, 102);
+      this.noise(0.035, 0.09 * attenuation, 0, 4_800);
+      this.tone(2_250, 0.022, "square", 0.035 * attenuation, 1_100, 0.008);
+    }
+    this.shotPan = 0;
   }
 
-  reload(): void {
+  reload(durationMs = 1_500): void {
     this.ensureContext();
-    this.tone(520, 0.04, "square", 0.055, 270, 0.12);
-    this.tone(740, 0.045, "triangle", 0.04, 420, 0.36);
+    const duration = Math.min(2.5, Math.max(0.45, durationMs / 1_000));
+    this.tone(520, 0.045, "square", 0.055, 260);
+    this.tone(210, 0.09, "triangle", 0.075, 105, duration * 0.43);
+    this.tone(760, 0.055, "square", 0.05, 430, Math.max(0.2, duration - 0.28));
+    this.noise(0.035, 0.035, Math.max(0.2, duration - 0.19), 5_200);
   }
 
   hit(headshot = false): void {
     this.ensureContext();
-    this.tone(headshot ? 1_180 : 760, headshot ? 0.16 : 0.09, "sine", 0.1, headshot ? 1_560 : 560);
+    if (headshot) {
+      this.noise(0.04, 0.07, 0, 7_000);
+      this.tone(1_280, 0.13, "sine", 0.13, 1_720);
+      this.tone(1_960, 0.1, "triangle", 0.06, 1_350, 0.035);
+    } else {
+      this.tone(1_060, 0.045, "square", 0.075, 720);
+      this.tone(650, 0.055, "triangle", 0.06, 430, 0.014);
+    }
+  }
+
+  knifeSlash(distance = 0, remote = false, pan = 0): void {
+    this.ensureContext();
+    const attenuation = remote ? Math.max(0.035, 1 - distance / 34) ** 1.7 : 1;
+    this.shotPan = remote ? Math.min(1, Math.max(-1, pan)) : 0;
+    this.noise(0.19, 0.12 * attenuation, 0, 3_400);
+    this.tone(510, 0.13, "sawtooth", 0.055 * attenuation, 170, 0.015);
+    this.shotPan = 0;
+  }
+
+  knifeImpact(distance = 0, remote = false, pan = 0): void {
+    this.ensureContext();
+    const attenuation = remote ? Math.max(0.035, 1 - distance / 36) ** 1.6 : 1;
+    this.shotPan = remote ? Math.min(1, Math.max(-1, pan)) : 0;
+    this.tone(1_360, 0.11, "square", 0.075 * attenuation, 620);
+    this.tone(190, 0.12, "triangle", 0.12 * attenuation, 75, 0.012);
+    this.shotPan = 0;
   }
 
   damage(): void {
     this.ensureContext();
     this.tone(95, 0.2, "triangle", 0.18, 48);
-    this.noise(0.12, 0.12);
+    this.noise(0.12, 0.12, 0, 1_800);
   }
 
-  killConfirm(headshot: boolean): void {
+  killConfirm(headshot: boolean, multiKill = 1): void {
     this.ensureContext();
-    this.tone(headshot ? 1_040 : 780, 0.12, "triangle", 0.11, headshot ? 1_480 : 1_120);
-    this.tone(headshot ? 1_480 : 1_120, 0.16, "sine", 0.07, headshot ? 1_780 : 1_460, 0.08);
+    this.tone(headshot ? 820 : 610, 0.12, "triangle", 0.12, headshot ? 1_250 : 920);
+    this.tone(headshot ? 1_320 : 980, 0.16, "sine", 0.08, headshot ? 1_750 : 1_330, 0.07);
+    if (multiKill >= 2) {
+      this.tone(740, 0.13, "sine", 0.055, 1_040, 0.19);
+      this.tone(1_040, 0.16, "sine", 0.045, 1_380, 0.31);
+    }
   }
 
   jump(): void {
     this.ensureContext();
-    this.tone(210, 0.12, "triangle", 0.065, 390);
+    this.tone(185, 0.09, "triangle", 0.055, 330);
+    this.noise(0.035, 0.025, 0, 1_200);
   }
 
-  slide(): void {
+  slide(speed = 8): void {
     this.ensureContext();
-    this.noise(0.22, 0.075);
+    this.noise(0.2, Math.min(0.1, 0.035 + speed * 0.004), 0, 1_700);
+    this.tone(145, 0.18, "sine", 0.035, 70);
+  }
+
+  land(fallSpeed: number): void {
+    this.ensureContext();
+    const strength = Math.min(0.15, 0.025 + Math.max(0, fallSpeed) * 0.008);
+    this.tone(105, 0.12, "triangle", strength, 48);
+    this.noise(0.06, strength * 0.55, 0, 850);
   }
 
   death(): void {
@@ -86,7 +153,19 @@ export class GameAudio {
 
   footstep(sliding = false): void {
     this.ensureContext();
-    this.tone(sliding ? 110 : 88, sliding ? 0.11 : 0.07, "triangle", 0.035, sliding ? 70 : 52);
+    const pitch = 78 + Math.random() * 34;
+    this.tone(sliding ? pitch * 1.25 : pitch, sliding ? 0.09 : 0.055, "triangle", 0.04, pitch * 0.58);
+    if (!sliding) this.noise(0.025, 0.022, 0, 1_000 + Math.random() * 700);
+  }
+
+  private updateMasterGain(): void {
+    if (this.master && this.context) {
+      this.master.gain.setTargetAtTime(
+        this.muted ? 0 : this.masterVolume,
+        this.context.currentTime,
+        0.035,
+      );
+    }
   }
 
   private ensureContext(): void {
@@ -95,8 +174,18 @@ export class GameAudio {
     if (!AudioContextConstructor) return;
     this.context = new AudioContextConstructor();
     this.master = this.context.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.55;
+    this.master.gain.value = this.muted ? 0 : this.masterVolume;
     this.master.connect(this.context.destination);
+    for (const pan of [-0.85, 0, 0.85]) {
+      const bus = this.context.createStereoPanner();
+      bus.pan.value = pan;
+      bus.connect(this.master);
+      this.panBuses.set(pan, bus);
+    }
+    const sampleCount = this.context.sampleRate;
+    this.noiseBuffer = this.context.createBuffer(1, sampleCount, this.context.sampleRate);
+    const channel = this.noiseBuffer.getChannelData(0);
+    for (let index = 0; index < sampleCount; index++) channel[index] = Math.random() * 2 - 1;
   }
 
   private tone(
@@ -117,24 +206,36 @@ export class GameAudio {
     gain.gain.setValueAtTime(volume, start);
     gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
     oscillator.connect(gain);
-    gain.connect(this.master);
+    this.connectOutput(gain);
     oscillator.start(start);
     oscillator.stop(start + duration + 0.01);
   }
 
-  private noise(duration: number, volume: number): void {
-    if (!this.context || !this.master) return;
-    const sampleCount = Math.ceil(this.context.sampleRate * duration);
-    const buffer = this.context.createBuffer(1, sampleCount, this.context.sampleRate);
-    const channel = buffer.getChannelData(0);
-    for (let index = 0; index < sampleCount; index++) channel[index] = Math.random() * 2 - 1;
+  private noise(duration: number, volume: number, delay = 0, cutoff = 3_200): void {
+    if (!this.context || !this.master || !this.noiseBuffer) return;
+    const start = this.context.currentTime + delay;
     const source = this.context.createBufferSource();
+    const filter = this.context.createBiquadFilter();
     const gain = this.context.createGain();
-    source.buffer = buffer;
-    gain.gain.setValueAtTime(volume, this.context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, this.context.currentTime + duration);
-    source.connect(gain);
-    gain.connect(this.master);
-    source.start();
+    source.buffer = this.noiseBuffer;
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(cutoff, start);
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    this.connectOutput(gain);
+    source.start(start, Math.random() * 0.7, duration);
+  }
+
+  private connectOutput(node: AudioNode): void {
+    if (!this.context || !this.master) return;
+    if (this.shotPan < -0.33) {
+      node.connect(this.panBuses.get(-0.85) ?? this.master);
+    } else if (this.shotPan > 0.33) {
+      node.connect(this.panBuses.get(0.85) ?? this.master);
+    } else {
+      node.connect(this.panBuses.get(0) ?? this.master);
+    }
   }
 }

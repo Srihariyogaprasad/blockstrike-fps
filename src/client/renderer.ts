@@ -3,10 +3,13 @@ import { ARENA_BLOCKS } from "../shared/map";
 import { CROUCH_EYE_Y, HEAD_HEIGHT, HEAD_WIDTH, STAND_EYE_Y, STAND_HEIGHT, type ClassId, type PublicPlayer, type Vec3 } from "../shared/types";
 import { rayAabb } from "../shared/physics";
 import { WEAPONS } from "../shared/weapons";
+import type { WeaponSlot } from "../shared/types";
+import type { TimeOfDay } from "./settings";
 
 interface Avatar {
   group: THREE.Group;
   target: THREE.Vector3;
+  history: RemoteRenderFrame[];
   torso: THREE.Mesh;
   headGroup: THREE.Group;
   leftLeg: THREE.Group;
@@ -14,6 +17,9 @@ interface Avatar {
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   weaponGroup: THREE.Group;
+  knifeGroup: THREE.Group;
+  weaponSlot: WeaponSlot;
+  weaponChangedAt: number;
   nameplate: THREE.Sprite;
   healthBar: THREE.Sprite;
   healthTexture: THREE.CanvasTexture;
@@ -28,21 +34,93 @@ interface Avatar {
   drawnHealth: number;
   flashUntil: number;
   muzzleUntil: number;
+  knifeSlashUntil: number;
   crouchBlend: number;
   deathStartedAt: number;
   wasAlive: boolean;
+  shieldFlashUntil: number;
+}
+
+interface RemoteRenderFrame {
+  time: number;
+  position: Vec3;
+  velocity: Vec3;
+  yaw: number;
+  pitch: number;
+  crouching: boolean;
+  isSliding: boolean;
+  onGround: boolean;
+  alive: boolean;
 }
 
 interface Tracer {
-  line: THREE.Line;
+  group: THREE.Group;
+  materials: THREE.MeshBasicMaterial[];
+  expiresAt: number;
+  duration: number;
+}
+
+interface VoxelParticle {
+  mesh: THREE.Mesh;
+  velocity: THREE.Vector3;
+  expiresAt: number;
+  bounces: number;
+}
+
+interface BulletDecal {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
   expiresAt: number;
 }
 
-interface ImpactSpark {
-  points: THREE.Points;
-  velocities: THREE.Vector3[];
+interface ShellCasing {
+  mesh: THREE.Mesh;
+  velocity: THREE.Vector3;
   expiresAt: number;
 }
+
+interface LightingPreset {
+  skyTop: string;
+  skyHorizon: string;
+  skyGround: string;
+  fog: string;
+  hemisphere: string;
+  ground: string;
+  sun: string;
+  fill: string;
+  ambientIntensity: number;
+  sunIntensity: number;
+  fillIntensity: number;
+  lampIntensity: number;
+  sunPosition: [number, number, number];
+}
+
+const LIGHTING: Record<"day" | "sunset" | "night" | "dawn", LightingPreset> = {
+  day: {
+    skyTop: "#6f9ebd", skyHorizon: "#b6c9c5", skyGround: "#d2c7ad", fog: "#aab8b5",
+    hemisphere: "#c7e0e8", ground: "#756d60", sun: "#f6d39c", fill: "#abc7db",
+    ambientIntensity: 1.25, sunIntensity: 1.65, fillIntensity: 0.5, lampIntensity: 0.04,
+    sunPosition: [-22, 38, 17],
+  },
+  sunset: {
+    skyTop: "#51456c", skyHorizon: "#d88771", skyGround: "#e5a477", fog: "#b58b83",
+    hemisphere: "#d2a5ab", ground: "#50485e", sun: "#ffc17f", fill: "#8a88ba",
+    ambientIntensity: 0.92, sunIntensity: 1.35, fillIntensity: 0.42, lampIntensity: 0.72,
+    sunPosition: [-34, 13, -22],
+  },
+  night: {
+    skyTop: "#111a39", skyHorizon: "#34405f", skyGround: "#55506a", fog: "#3a465f",
+    hemisphere: "#829ac4", ground: "#34364c", sun: "#a9c5f3", fill: "#758cb9",
+    ambientIntensity: 0.72, sunIntensity: 0.78, fillIntensity: 0.36, lampIntensity: 1.8,
+    sunPosition: [-26, 29, 21],
+  },
+  dawn: {
+    skyTop: "#384466", skyHorizon: "#df987e", skyGround: "#dfbd9c", fog: "#a996a2",
+    hemisphere: "#c9abb2", ground: "#514b59", sun: "#ffd19d", fill: "#9fa9cf",
+    ambientIntensity: 0.98, sunIntensity: 1.25, fillIntensity: 0.4, lampIntensity: 0.55,
+    sunPosition: [28, 16, 24],
+  },
+};
 
 const PALETTES: Record<ClassId, { cloth: string; accent: string; skin: string }> = {
   triggerman: { cloth: "#41634e", accent: "#e0a84d", skin: "#d1a17b" },
@@ -297,7 +375,9 @@ function updateHealthTexture(context: CanvasRenderingContext2D, canvas: HTMLCanv
 
 function disposeAvatar(avatar: Avatar): void {
   avatar.group.traverse((object) => {
-    if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments) object.geometry.dispose();
+    if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.LineSegments) {
+      object.geometry.dispose();
+    }
   });
   avatar.materials.forEach((material) => material.dispose());
   avatar.nameplate.material.map?.dispose();
@@ -311,9 +391,17 @@ export class GameRenderer {
   private readonly avatars = new Map<string, Avatar>();
   private readonly worldRoots: THREE.Object3D[] = [];
   private readonly tracers: Tracer[] = [];
-  private readonly sparks: ImpactSpark[] = [];
+  private readonly tracerPool: Tracer[] = [];
+  private readonly tracerGlowGeometry = new THREE.CylinderGeometry(0.035, 0.11, 1, 5, 1, true);
+  private readonly tracerCoreGeometry = new THREE.CylinderGeometry(0.012, 0.035, 1, 5, 1, true);
+  private readonly activeChips: VoxelParticle[] = [];
+  private readonly chipPool: VoxelParticle[] = [];
+  private readonly activeDecals: BulletDecal[] = [];
+  private readonly decalPool: BulletDecal[] = [];
+  private readonly shellCasings: ShellCasing[] = [];
   private readonly viewModel = new THREE.Group();
   private readonly viewModels = new Map<ClassId, THREE.Group>();
+  private readonly knifeViewModel = new THREE.Group();
   private readonly viewModelMaterials: THREE.Material[] = [];
   private readonly flash: THREE.Mesh;
   private readonly flashLight: THREE.PointLight;
@@ -327,13 +415,39 @@ export class GameRenderer {
   private readonly materials = new Map<string, THREE.Material>();
   private readonly clouds: THREE.Group[] = [];
   private readonly banners: { pivot: THREE.Group; phase: number }[] = [];
+  private readonly turbines: { rotor: THREE.Group; phase: number; speed: number }[] = [];
+  private readonly holoRings: THREE.Mesh[] = [];
   private readonly resizeObserver: ResizeObserver;
   private readonly damageShakeDirection = new THREE.Vector3();
+  private readonly hemisphereLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly fillLight: THREE.DirectionalLight;
+  private readonly sunDisc: THREE.Mesh;
+  private readonly moonDisc: THREE.Mesh;
+  private readonly cornerLamps: THREE.PointLight[] = [];
+  private readonly cornerLampMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly beaconLights: THREE.PointLight[] = [];
+  private readonly beaconMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly windowMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly perimeterNeonMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly stars: THREE.Points;
   private latestPlayers: PublicPlayer[] = [];
   private flashUntil = 0;
   private damageShakeUntil = 0;
   private recoil = 0;
+  private knifeSlashUntil = 0;
+  private viewWeaponSlot: WeaponSlot = "primary";
+  private weaponDrawStartedAt = 0;
+  private adsBlend = 0;
   private targetFov = 75;
+  private baseFov = 85;
+  private timeOfDay: TimeOfDay = "day";
+  private timeCycleStartedAt = performance.now();
+  private lastSkyUpdateAt = -Infinity;
+  private lastLightingUpdateAt = -Infinity;
+  private wasLocalGrounded = true;
+  private landingDip = 0;
+  private previousFallSpeed = 0;
   private disposed = false;
 
   constructor(private readonly container: HTMLElement, mobileMode = false) {
@@ -342,7 +456,7 @@ export class GameRenderer {
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.92;
     this.renderer.domElement.className = "game-canvas";
     this.renderer.domElement.setAttribute("aria-label", "BLOCKSTRIKE arena");
     container.append(this.renderer.domElement);
@@ -350,16 +464,42 @@ export class GameRenderer {
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 180);
     this.camera.rotation.order = "YXZ";
     this.scene.background = this.skyTexture;
-    this.scene.fog = new THREE.Fog("#c4d0c9", 88, 180);
-    this.scene.add(new THREE.HemisphereLight("#d9f2ff", "#82785f", 2.5));
-    const sun = new THREE.DirectionalLight("#fff0cb", 3.0);
-    sun.position.set(-22, 38, 17);
-    this.scene.add(sun);
-    const fill = new THREE.DirectionalLight("#c1e0ed", 1.15);
-    fill.position.set(24, 18, -28);
-    this.scene.add(fill);
+    this.scene.fog = new THREE.Fog("#aab8b5", 105, 245);
+    this.hemisphereLight = new THREE.HemisphereLight("#c7e0e8", "#756d60", 1.25);
+    this.scene.add(this.hemisphereLight);
+    this.sunLight = new THREE.DirectionalLight("#f6d39c", 1.65);
+    this.sunLight.position.set(-22, 38, 17);
+    this.scene.add(this.sunLight);
+    this.fillLight = new THREE.DirectionalLight("#abc7db", 0.5);
+    this.fillLight.position.set(24, 18, -28);
+    this.scene.add(this.fillLight);
+    const sunMaterial = new THREE.MeshBasicMaterial({
+      color: "#f6d39c", transparent: true, opacity: 1, depthWrite: false,
+    });
+    this.sunDisc = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 10), sunMaterial);
+    this.sunDisc.position.set(-22, 38, -58);
+    this.scene.add(this.sunDisc);
+    const moonMaterial = new THREE.MeshBasicMaterial({ color: "#e1ebff", transparent: true, opacity: 0 });
+    this.moonDisc = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 10), moonMaterial);
+    this.moonDisc.position.set(22, 35, -60);
+    this.scene.add(this.moonDisc);
+    const starPositions: number[] = [];
+    for (let index = 0; index < 150; index++) {
+      const angle = Math.random() * Math.PI * 2;
+      const height = 0.18 + Math.random() * 0.8;
+      starPositions.push(Math.cos(angle) * 155, height * 110, Math.sin(angle) * 155);
+    }
+    const starGeometry = new THREE.BufferGeometry();
+    starGeometry.setAttribute("position", new THREE.Float32BufferAttribute(starPositions, 3));
+    this.stars = new THREE.Points(starGeometry, new THREE.PointsMaterial({
+      color: "#e6eaff", size: 0.28, transparent: true, opacity: 0, depthWrite: false,
+    }));
+    this.scene.add(this.stars);
     this.createMap();
     this.createArenaDecorations();
+    this.createEnvironmentalAccents();
+    this.setTimeOfDay("day");
+    this.createEffectPools();
     this.createViewModel();
 
     const flashMaterial = new THREE.MeshBasicMaterial({
@@ -382,7 +522,19 @@ export class GameRenderer {
     return this.renderer.domElement;
   }
 
-  setPlayers(players: PublicPlayer[], localId: string | null): void {
+  setBaseFov(fov: number): void {
+    this.baseFov = clampNumber(fov, 70, 105);
+    this.targetFov = this.baseFov;
+  }
+
+  setTimeOfDay(timeOfDay: TimeOfDay): void {
+    if (timeOfDay === "auto" && this.timeOfDay !== "auto") this.timeCycleStartedAt = performance.now();
+    this.timeOfDay = timeOfDay;
+    this.lastSkyUpdateAt = -Infinity;
+    this.lastLightingUpdateAt = -Infinity;
+  }
+
+  setPlayers(players: PublicPlayer[], localId: string | null, serverTime = Date.now()): void {
     this.latestPlayers = players;
     const now = performance.now();
     const seen = new Set<string>();
@@ -397,6 +549,29 @@ export class GameRenderer {
       }
       avatar.target.set(player.position.x, player.position.y, player.position.z);
       avatar.group.rotation.y = player.yaw;
+      const latestFrame = avatar.history[avatar.history.length - 1];
+      if (latestFrame && serverTime < latestFrame.time) avatar.history.length = 0;
+      const frame: RemoteRenderFrame = {
+        time: serverTime,
+        position: { ...player.position },
+        velocity: { ...player.velocity },
+        yaw: player.yaw,
+        pitch: player.pitch,
+        crouching: player.crouching,
+        isSliding: player.isSliding,
+        onGround: player.onGround,
+        alive: player.alive,
+      };
+      const previousFrame = avatar.history[avatar.history.length - 1];
+      if (previousFrame?.time === serverTime) avatar.history[avatar.history.length - 1] = frame;
+      else avatar.history.push(frame);
+      while (avatar.history.length > 2 && serverTime - avatar.history[0]!.time > 300) avatar.history.shift();
+      if (avatar.weaponSlot !== player.weaponSlot) {
+        avatar.weaponSlot = player.weaponSlot;
+        avatar.weaponChangedAt = now;
+      }
+      avatar.weaponGroup.visible = player.weaponSlot === "primary";
+      avatar.knifeGroup.visible = player.weaponSlot === "knife";
       if (player.health < avatar.health) avatar.flashUntil = now + 140;
       avatar.health = player.health;
       if (Math.ceil(player.health) !== avatar.drawnHealth) {
@@ -413,7 +588,10 @@ export class GameRenderer {
       avatar.healthBar.visible = player.health < player.maxHealth || now < avatar.flashUntil + 2_400;
       avatar.shield.visible = player.spawnShield;
       avatar.shieldMaterial.opacity = player.spawnShield ? 0.82 : 0;
-      if (!player.alive && avatar.wasAlive) avatar.deathStartedAt = now;
+      if (!player.alive && avatar.wasAlive) {
+        avatar.deathStartedAt = now;
+        this.spawnVoxelBurst(avatar.group.position, PALETTES[player.classId].accent, 12);
+      }
       if (player.alive) {
         avatar.deathStartedAt = 0;
         avatar.group.rotation.z = 0;
@@ -438,6 +616,7 @@ export class GameRenderer {
     pitch: number,
     ads: boolean,
     locked: boolean,
+    renderServerTime = Date.now() - 100,
   ): void {
     if (this.disposed) return;
     const frame = Math.min(delta, 0.05);
@@ -445,20 +624,31 @@ export class GameRenderer {
       const position = predictedPosition ?? localPlayer.position;
       this.camera.position.set(
         position.x,
-        position.y + (localPlayer.crouching ? CROUCH_EYE_Y : STAND_EYE_Y),
+        position.y + (localPlayer.crouching ? CROUCH_EYE_Y : STAND_EYE_Y) - this.landingDip,
         position.z,
       );
+      if (localPlayer.onGround && !this.wasLocalGrounded) {
+        this.landingDip = Math.min(0.13, this.previousFallSpeed * 0.018);
+        this.previousFallSpeed = 0;
+      }
+      if (!localPlayer.onGround && localPlayer.velocity.y < 0) {
+        this.previousFallSpeed = Math.max(this.previousFallSpeed, Math.abs(localPlayer.velocity.y));
+      }
+      this.landingDip *= Math.exp(-frame * 13);
+      this.wasLocalGrounded = localPlayer.onGround;
       this.camera.rotation.order = "YXZ";
       this.camera.rotation.y = yaw;
       this.camera.rotation.x = pitch;
       const speed = Math.hypot(localPlayer.velocity.x, localPlayer.velocity.z);
-      this.targetFov = ads ? WEAPONS[localPlayer.classId].adsFov : 75 + Math.min(speed * 0.28, 6);
+      this.targetFov = ads && localPlayer.weaponSlot === "primary"
+        ? WEAPONS[localPlayer.classId].adsFov : this.baseFov + Math.min(speed * 0.28, 6);
     } else {
       const time = now * 0.00008;
       this.camera.position.set(Math.sin(time) * 24, 15.5 + Math.sin(time * 2) * 1, Math.cos(time) * 24);
       this.camera.lookAt(0, 1, 0);
-      this.targetFov = 75;
+      this.targetFov = this.baseFov;
     }
+    this.updateLighting(now);
     if (now < this.damageShakeUntil) {
       const fade = (this.damageShakeUntil - now) / 240;
       this.camera.position.x += Math.sin(now * 0.095) * 0.045 * fade + this.damageShakeDirection.x * 0.035 * fade;
@@ -470,7 +660,7 @@ export class GameRenderer {
     for (const [id, avatar] of this.avatars) {
       const player = this.findAvatarPlayer(id);
       if (!player) continue;
-      this.updateAvatar(avatar, player, now, frame);
+      this.updateAvatar(avatar, this.interpolatePlayer(player, avatar.history, renderServerTime), now, frame);
     }
     for (const cloud of this.clouds) {
       cloud.position.x += frame * 0.55;
@@ -480,6 +670,14 @@ export class GameRenderer {
     for (const banner of this.banners) {
       banner.pivot.rotation.z = Math.sin(now * 0.0011 + banner.phase) * 0.075;
     }
+    for (const turbine of this.turbines) {
+      turbine.rotor.rotation.z = now * turbine.speed + turbine.phase;
+    }
+    this.holoRings.forEach((ring, index) => {
+      ring.rotation.y = now * (index === 0 ? 0.00028 : -0.00019);
+      const material = ring.material as THREE.MeshBasicMaterial;
+      material.opacity = 0.22 + Math.sin(now * 0.002 + index) * 0.06;
+    });
     this.updateViewModel(now, frame, localPlayer, locked, ads, yaw);
     const flashMaterial = this.flash.material as THREE.MeshBasicMaterial;
     const flashStrength = this.flashUntil > now ? Math.min(1, (this.flashUntil - now) / 55) : 0;
@@ -492,6 +690,13 @@ export class GameRenderer {
   noteShot(classId: ClassId): void {
     this.recoil = Math.min(0.22, this.recoil + WEAPONS[classId].recoil);
     this.flashUntil = performance.now() + 55;
+    this.ejectShell();
+  }
+
+  noteKnifeAttack(playerId: string | null): void {
+    this.knifeSlashUntil = performance.now() + 250;
+    const avatar = playerId ? this.avatars.get(playerId) : undefined;
+    if (avatar) avatar.knifeSlashUntil = performance.now() + 250;
   }
 
   noteDamage(source: Vec3): void {
@@ -501,7 +706,7 @@ export class GameRenderer {
     this.damageShakeUntil = performance.now() + 240;
   }
 
-  addTracer(origin: Vec3, direction: Vec3): void {
+  addTracer(origin: Vec3, direction: Vec3, classId: ClassId): void {
     const from = new THREE.Vector3(origin.x, origin.y, origin.z);
     const wallDistance = ARENA_BLOCKS.reduce((nearest, box) => {
       const distance = rayAabb(origin, direction, box);
@@ -509,24 +714,100 @@ export class GameRenderer {
     }, Number.POSITIVE_INFINITY);
     const length = Math.min(32, wallDistance);
     const to = from.clone().add(new THREE.Vector3(direction.x, direction.y, direction.z).multiplyScalar(length));
-    this.addTracerSegment(from, to, "#fff0c4", 70);
-    if (Number.isFinite(wallDistance) && wallDistance <= 32) this.addImpactSpark(to, direction);
+    const colors: Record<ClassId, string> = {
+      triggerman: "#f1b84f",
+      hunter: "#d8fbff",
+      runner: "#fff1a6",
+    };
+    const duration = classId === "hunter" ? 260 : classId === "runner" ? 48 : 90;
+    this.addTracerSegment(from, to, colors[classId], duration);
+    if (Number.isFinite(wallDistance) && wallDistance <= 32) {
+      this.addImpactSpark(to, direction);
+      this.addImpactDecal(to, direction);
+    }
   }
 
-  addShotEvent(shooterId: string, origin: Vec3, end: Vec3, hit: boolean, wallHit: boolean): void {
+  addShotEvent(
+    shooterId: string,
+    origin: Vec3,
+    end: Vec3,
+    hit: boolean,
+    wallHit: boolean,
+    classId: ClassId,
+    weaponSlot: WeaponSlot,
+  ): void {
     if (![origin.x, origin.y, origin.z, end.x, end.y, end.z].every(Number.isFinite)) return;
+    if (weaponSlot === "knife") {
+      this.noteKnifeAttack(shooterId);
+      return;
+    }
+    const colors: Record<ClassId, string> = {
+      triggerman: "#f1b84f",
+      hunter: "#d8fbff",
+      runner: "#fff1a6",
+    };
     this.addTracerSegment(
       new THREE.Vector3(origin.x, origin.y, origin.z),
       new THREE.Vector3(end.x, end.y, end.z),
-      "#ffe7b0",
-      95,
+      colors[classId],
+      classId === "hunter" ? 260 : classId === "runner" ? 48 : 90,
     );
     const avatar = this.avatars.get(shooterId);
     if (avatar) avatar.muzzleUntil = performance.now() + 70;
     if (!hit && wallHit) {
       const direction = new THREE.Vector3(end.x - origin.x, end.y - origin.y, end.z - origin.z).normalize();
       this.addImpactSpark(new THREE.Vector3(end.x, end.y, end.z), direction);
+      this.addImpactDecal(new THREE.Vector3(end.x, end.y, end.z), direction);
     }
+  }
+
+  addHitFeedback(
+    targetId: string | null,
+    remainingHp: number | null,
+    hitPoint: Vec3,
+    blocked: "shield" | null,
+  ): void {
+    if (![hitPoint.x, hitPoint.y, hitPoint.z].every(Number.isFinite)) return;
+    const avatar = targetId ? this.avatars.get(targetId) : undefined;
+    if (avatar && remainingHp !== null && Number.isFinite(remainingHp)) {
+      const player = this.findAvatarPlayer(targetId!);
+      if (player) {
+        avatar.health = Math.max(0, Math.min(player.maxHealth, remainingHp));
+        avatar.drawnHealth = Math.ceil(avatar.health);
+        const canvas = avatar.healthTexture.image as HTMLCanvasElement;
+        const context = canvas.getContext("2d");
+        if (context) updateHealthTexture(context, canvas, avatar.health / player.maxHealth);
+        avatar.healthTexture.needsUpdate = true;
+        avatar.healthBar.visible = true;
+      }
+      avatar.flashUntil = performance.now() + 180;
+    }
+    if (blocked === "shield") {
+      const point = new THREE.Vector3(hitPoint.x, hitPoint.y, hitPoint.z);
+      this.spawnVoxelBurst(point, "#8beeff", 5);
+      if (avatar) {
+        avatar.shield.visible = true;
+        avatar.shieldMaterial.opacity = 1;
+        avatar.shieldFlashUntil = performance.now() + 260;
+      }
+    }
+  }
+
+  projectPoint(position: Vec3): { x: number; y: number } | null {
+    this.camera.updateMatrixWorld();
+    const point = new THREE.Vector3(position.x, position.y, position.z).project(this.camera);
+    if (point.z < -1 || point.z > 1 || !Number.isFinite(point.x + point.y)) return null;
+    return {
+      x: (point.x + 1) * 0.5 * this.container.clientWidth,
+      y: (1 - point.y) * 0.5 * this.container.clientHeight,
+    };
+  }
+
+  getRenderedPlayers(renderServerTime: number): PublicPlayer[] {
+    return this.latestPlayers.map((player) => {
+      const avatar = this.avatars.get(player.id);
+      return avatar ? this.interpolatePlayer(player, avatar.history, renderServerTime) : player;
+    });
   }
 
   dispose(): void {
@@ -540,17 +821,32 @@ export class GameRenderer {
     this.latestPlayers = [];
     for (const root of this.worldRoots) {
       root.traverse((object) => {
-        if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments) object.geometry.dispose();
+        if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.LineSegments) {
+          object.geometry.dispose();
+        }
       });
     }
     this.worldRoots.length = 0;
     this.viewModel.traverse((object) => {
-      if (object instanceof THREE.Mesh) object.geometry.dispose();
+      if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.LineSegments) {
+        object.geometry.dispose();
+      }
     });
     this.viewModelMaterials.forEach((material) => material.dispose());
     this.flash.geometry.dispose();
     (this.flash.material as THREE.Material).dispose();
     this.flashLight.dispose();
+    this.sunDisc.geometry.dispose();
+    this.moonDisc.geometry.dispose();
+    this.stars.geometry.dispose();
+    (this.sunDisc.material as THREE.Material).dispose();
+    (this.moonDisc.material as THREE.Material).dispose();
+    (this.stars.material as THREE.Material).dispose();
+    this.hemisphereLight.dispose();
+    this.sunLight.dispose();
+    this.fillLight.dispose();
+    this.cornerLamps.forEach((light) => light.dispose());
+    this.beaconLights.forEach((light) => light.dispose());
     this.materials.forEach((material) => material.dispose());
     this.floorTexture.dispose();
     this.wallTexture.dispose();
@@ -559,21 +855,27 @@ export class GameRenderer {
     this.hazardTexture.dispose();
     this.skyTexture.dispose();
     this.avatarTextures.forEach((texture) => texture.dispose());
-    for (const tracer of this.tracers) {
-      tracer.line.geometry.dispose();
-      (tracer.line.material as THREE.Material).dispose();
+    for (const tracer of [...this.tracers, ...this.tracerPool]) {
+      this.scene.remove(tracer.group);
+      tracer.materials.forEach((material) => material.dispose());
     }
-    for (const spark of this.sparks) {
-      spark.points.geometry.dispose();
-      (spark.points.material as THREE.Material).dispose();
-    }
+    this.tracerGlowGeometry.dispose();
+    this.tracerCoreGeometry.dispose();
+    [...this.chipPool, ...this.activeChips].forEach(({ mesh }) => (mesh.material as THREE.Material).dispose());
+    this.chipPool[0]?.mesh.geometry.dispose();
+    [...this.decalPool, ...this.activeDecals].forEach(({ material, mesh }) => {
+      material.dispose();
+      mesh.geometry.dispose();
+    });
+    if (this.shellCasings[0]) (this.shellCasings[0].mesh.material as THREE.Material).dispose();
+    this.shellCasings[0]?.mesh.geometry.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
 
   private updateAvatar(avatar: Avatar, player: PublicPlayer, now: number, frame: number): void {
-    const amount = 1 - Math.exp(-frame * 15);
-    avatar.group.position.lerp(avatar.target, amount);
+    avatar.group.position.set(player.position.x, player.position.y, player.position.z);
+    avatar.group.rotation.y = player.yaw;
     const crouchTarget = player.crouching || player.isSliding ? 1 : 0;
     avatar.crouchBlend += (crouchTarget - avatar.crouchBlend) * Math.min(1, frame * 11);
     const crouch = avatar.crouchBlend;
@@ -588,10 +890,23 @@ export class GameRenderer {
     avatar.rightLeg.position.y = 0.7 - 0.14 * crouch;
     avatar.leftLeg.rotation.z = -0.045 * crouch;
     avatar.rightLeg.rotation.z = 0.045 * crouch;
+    const speed = Math.hypot(player.velocity.x, player.velocity.z);
+    const strafe = player.velocity.x * Math.cos(player.yaw) - player.velocity.z * Math.sin(player.yaw);
     avatar.weaponGroup.position.y = 1.06 - 0.38 * crouch;
     avatar.weaponGroup.rotation.x = player.pitch;
+    avatar.weaponGroup.rotation.z = clampNumber(-strafe * 0.012, -0.12, 0.12);
+    avatar.knifeGroup.position.y = 1.06 - 0.38 * crouch;
+    avatar.knifeGroup.rotation.x = player.pitch;
+    const drawBlend = clampNumber((now - avatar.weaponChangedAt) / 210, 0, 1);
+    avatar.knifeGroup.position.z = -0.35 + (player.weaponSlot === "knife" ? 1 - drawBlend : 0) * 0.18;
+    avatar.knifeGroup.rotation.y = player.weaponSlot === "knife" ? (1 - drawBlend) * 1.1 : 0;
+    const slashProgress = avatar.knifeSlashUntil > now
+      ? 1 - (avatar.knifeSlashUntil - now) / 250 : 0;
+    avatar.knifeGroup.rotation.z = clampNumber(-strafe * 0.012, -0.12, 0.12)
+      + Math.sin(slashProgress * Math.PI) * 1.1;
+    if (now < avatar.flashUntil) avatar.torso.rotation.x = -0.16 + 0.08 * crouch;
 
-    const speed = Math.hypot(player.velocity.x, player.velocity.z);
+    avatar.group.rotation.z = clampNumber(-strafe * 0.009, -0.13, 0.13);
     const gait = Math.sin(now * 0.009 * Math.min(1.4, speed / 4));
     const gaitBlend = Math.min(1, speed / 3.2) * (1 - crouch * 0.55);
     avatar.leftLeg.rotation.x = gait * 0.62 * gaitBlend + (player.onGround ? 0 : -0.42);
@@ -602,6 +917,11 @@ export class GameRenderer {
     avatar.healthBar.position.y = avatar.nameplate.position.y - 0.25;
     avatar.shield.position.y = 0.94 - 0.3 * crouch;
     avatar.shield.scale.y = 1 - 0.34 * crouch;
+    if (now >= avatar.shieldFlashUntil && !player.spawnShield) avatar.shield.visible = false;
+    else if (now < avatar.shieldFlashUntil) {
+      avatar.shield.visible = true;
+      avatar.shieldMaterial.opacity = Math.max(0, (avatar.shieldFlashUntil - now) / 260);
+    }
     avatar.shadow.position.y = this.groundHeightAt(avatar.group.position.x, avatar.group.position.z, avatar.group.position.y) - avatar.group.position.y + 0.014;
     avatar.shadow.material instanceof THREE.MeshBasicMaterial
       && (avatar.shadow.material.opacity = Math.max(0.1, 0.24 - avatar.group.position.y * 0.012));
@@ -634,48 +954,192 @@ export class GameRenderer {
     ads: boolean,
     yaw: number,
   ): void {
-    this.viewModel.visible = locked && Boolean(player?.alive) && !ads;
+    const primaryAds = ads && player?.weaponSlot === "primary";
+    this.viewModel.visible = locked && Boolean(player?.alive)
+      && !(primaryAds && player?.classId === "hunter");
     if (!player) return;
-    for (const [classId, model] of this.viewModels) model.visible = classId === player.classId;
+    if (this.viewWeaponSlot !== player.weaponSlot) {
+      this.viewWeaponSlot = player.weaponSlot;
+      this.weaponDrawStartedAt = now;
+    }
+    const adsTarget = primaryAds && player.classId !== "hunter" ? 1 : 0;
+    this.adsBlend += (adsTarget - this.adsBlend) * Math.min(1, frame * 13);
+    for (const [classId, model] of this.viewModels) {
+      model.visible = player.weaponSlot === "primary" && classId === player.classId;
+    }
+    this.knifeViewModel.visible = player.weaponSlot === "knife";
+    const knifeProgress = this.knifeSlashUntil > now
+      ? 1 - (this.knifeSlashUntil - now) / 250 : 0;
+    this.knifeViewModel.rotation.z = Math.sin(knifeProgress * Math.PI) * 1.25;
+    const drawBlend = clampNumber((now - this.weaponDrawStartedAt) / 220, 0, 1);
+    this.knifeViewModel.rotation.y = player.weaponSlot === "knife" ? (1 - drawBlend) * 1.1 : 0;
     const speed = Math.hypot(player.velocity.x, player.velocity.z);
     const strafe = player.velocity.x * Math.cos(yaw) - player.velocity.z * Math.sin(yaw);
     const reloadDip = player.reloading ? 1 : 0;
-    this.viewModel.position.x = 0.18 + Math.sin(now * 0.009) * Math.min(speed / 60, 0.045);
-    this.viewModel.position.y = -0.17 + Math.abs(Math.sin(now * 0.012)) * Math.min(speed / 120, 0.026) - reloadDip * 0.12;
-    this.viewModel.position.z = -0.55 + this.recoil * 0.9 + reloadDip * 0.08;
+    this.viewModel.position.x = 0.18 + Math.sin(now * 0.009) * Math.min(speed / 60, 0.045) - this.adsBlend * 0.13;
+    const slideTilt = player.isSliding ? 0.16 : 0;
+    this.viewModel.position.y = -0.17 + Math.abs(Math.sin(now * 0.012)) * Math.min(speed / 120, 0.026)
+      - reloadDip * 0.12 - slideTilt * 0.18 - this.adsBlend * 0.025;
+    this.viewModel.position.z = -0.55 + this.recoil * 0.9 + reloadDip * 0.08 - this.adsBlend * 0.11;
     this.recoil += (0 - this.recoil) * Math.min(1, frame * 10);
-    this.viewModel.rotation.x = -this.recoil + reloadDip * 0.2;
-    this.viewModel.rotation.z = clampNumber(-strafe * 0.012 + reloadDip * 0.3, -0.38, 0.38);
+    this.viewModel.rotation.x = -this.recoil + reloadDip * 0.2 + slideTilt - this.adsBlend * 0.02;
+    this.viewModel.rotation.z = clampNumber(
+      -strafe * 0.012 * (1 - this.adsBlend * 0.72) + reloadDip * 0.3 + slideTilt * Math.sign(strafe || 1),
+      -0.38,
+      0.38,
+    );
   }
 
   private updateEffects(now: number, frame: number): void {
     for (let index = this.tracers.length - 1; index >= 0; index--) {
       const tracer = this.tracers[index]!;
-      if (now < tracer.expiresAt) continue;
-      this.scene.remove(tracer.line);
-      tracer.line.geometry.dispose();
-      (tracer.line.material as THREE.Material).dispose();
-      this.tracers.splice(index, 1);
-    }
-    for (let index = this.sparks.length - 1; index >= 0; index--) {
-      const spark = this.sparks[index]!;
-      if (now >= spark.expiresAt) {
-        this.scene.remove(spark.points);
-        spark.points.geometry.dispose();
-        (spark.points.material as THREE.Material).dispose();
-        this.sparks.splice(index, 1);
+      const remaining = tracer.expiresAt - now;
+      if (remaining <= 0) {
+        tracer.group.visible = false;
+        this.tracers.splice(index, 1);
+        this.tracerPool.push(tracer);
         continue;
       }
-      const positions = spark.points.geometry.getAttribute("position");
-      spark.velocities.forEach((velocity, particleIndex) => {
-        const position = new THREE.Vector3().fromBufferAttribute(positions, particleIndex);
-        position.addScaledVector(velocity, frame);
-        velocity.y -= 3.2 * frame;
-        positions.setXYZ(particleIndex, position.x, position.y, position.z);
-      });
-      positions.needsUpdate = true;
-      (spark.points.material as THREE.PointsMaterial).opacity = Math.max(0, (spark.expiresAt - now) / 240);
+      const opacity = Math.min(1, remaining / Math.min(75, tracer.duration));
+      tracer.materials[0]!.opacity = 0.18 * opacity;
+      tracer.materials[1]!.opacity = 0.9 * opacity;
     }
+    for (let index = this.activeChips.length - 1; index >= 0; index--) {
+      const chip = this.activeChips[index]!;
+      if (now >= chip.expiresAt) {
+        chip.mesh.visible = false;
+        (chip.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
+        this.activeChips.splice(index, 1);
+        this.chipPool.push(chip);
+        continue;
+      }
+      chip.velocity.y -= 7.5 * frame;
+      chip.mesh.position.addScaledVector(chip.velocity, frame);
+      chip.mesh.rotation.x += frame * 9;
+      chip.mesh.rotation.y += frame * 12;
+      if (chip.mesh.position.y < 0.045 && chip.velocity.y < 0) {
+        chip.mesh.position.y = 0.045;
+        chip.velocity.y = -chip.velocity.y * (chip.bounces ? 0.25 : 0.38);
+        chip.velocity.x *= 0.68;
+        chip.velocity.z *= 0.68;
+        chip.bounces++;
+      }
+      (chip.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(1, (chip.expiresAt - now) / 500);
+    }
+    for (let index = this.activeDecals.length - 1; index >= 0; index--) {
+      const decal = this.activeDecals[index]!;
+      const remaining = decal.expiresAt - now;
+      if (remaining <= 0) {
+        decal.mesh.visible = false;
+        this.activeDecals.splice(index, 1);
+        this.decalPool.push(decal);
+        continue;
+      }
+      decal.material.opacity = Math.min(0.75, remaining / 1_200);
+    }
+    for (const shell of this.shellCasings) {
+      if (!shell.mesh.visible) continue;
+      if (now >= shell.expiresAt) {
+        shell.mesh.visible = false;
+        continue;
+      }
+      shell.velocity.y -= 3.8 * frame;
+      shell.mesh.position.addScaledVector(shell.velocity, frame);
+      shell.mesh.rotation.x += frame * 14;
+      shell.mesh.rotation.y += frame * 17;
+      if (shell.mesh.position.y < -1.2) {
+        shell.mesh.position.y = -1.2;
+        shell.velocity.y = Math.abs(shell.velocity.y) * 0.28;
+        shell.velocity.x *= 0.7;
+        shell.velocity.z *= 0.7;
+      }
+    }
+  }
+
+  private updateLighting(now: number): void {
+    if (this.timeOfDay !== "auto" && this.lastLightingUpdateAt > -Infinity) return;
+    if (this.timeOfDay === "auto" && now - this.lastLightingUpdateAt < 50) return;
+    let preset: LightingPreset;
+    if (this.timeOfDay === "auto") {
+      const cycle = ((now - this.timeCycleStartedAt) % 210_000) / 210_000;
+      const position = cycle * 4;
+      const index = Math.floor(position);
+      const nextIndex = (index + 1) % 4;
+      const keys = ["day", "sunset", "night", "dawn"] as const;
+      const rawBlend = position - index;
+      const blend = rawBlend * rawBlend * (3 - 2 * rawBlend);
+      preset = this.mixLighting(LIGHTING[keys[index]!], LIGHTING[keys[nextIndex]!], blend);
+    } else {
+      preset = LIGHTING[this.timeOfDay];
+    }
+    const skyCanvas = this.skyTexture.image;
+    if (now - this.lastSkyUpdateAt >= 100 && skyCanvas instanceof HTMLCanvasElement) {
+      const context = skyCanvas.getContext("2d");
+      if (context) {
+        const gradient = context.createLinearGradient(0, 0, 0, skyCanvas.height);
+        gradient.addColorStop(0, preset.skyTop);
+        gradient.addColorStop(0.57, preset.skyHorizon);
+        gradient.addColorStop(1, preset.skyGround);
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
+        this.skyTexture.needsUpdate = true;
+      }
+      this.lastSkyUpdateAt = now;
+    }
+    this.scene.fog?.color.set(preset.fog);
+    this.hemisphereLight.color.set(preset.hemisphere);
+    this.hemisphereLight.groundColor.set(preset.ground);
+    this.hemisphereLight.intensity = preset.ambientIntensity;
+    this.sunLight.color.set(preset.sun);
+    this.sunLight.intensity = preset.sunIntensity;
+    this.sunLight.position.set(...preset.sunPosition);
+    (this.sunDisc.material as THREE.MeshBasicMaterial).color.set(preset.sun);
+    this.fillLight.color.set(preset.fill);
+    this.fillLight.intensity = preset.fillIntensity;
+    this.sunDisc.position.set(...preset.sunPosition);
+    const nightBlend = clampNumber((preset.lampIntensity - 0.35) / 1.45, 0, 1);
+    (this.sunDisc.material as THREE.MeshBasicMaterial).opacity = 1 - nightBlend;
+    this.moonDisc.position.set(-preset.sunPosition[0], Math.max(18, 48 - preset.sunPosition[1]), -preset.sunPosition[2]);
+    (this.moonDisc.material as THREE.MeshBasicMaterial).opacity = nightBlend * 0.92;
+    (this.stars.material as THREE.PointsMaterial).opacity = nightBlend * 0.84;
+    for (const light of this.cornerLamps) light.intensity = preset.lampIntensity;
+    for (const light of this.beaconLights) light.intensity = nightBlend * 0.85;
+    for (const material of this.beaconMaterials) material.opacity = 0.3 + nightBlend * 0.7;
+    for (const material of this.windowMaterials) material.opacity = 0.06 + nightBlend * 0.62;
+    for (const material of this.perimeterNeonMaterials) material.opacity = 0.12 + nightBlend * 0.72;
+    for (const material of this.cornerLampMaterials) {
+      material.color.set(preset.lampIntensity > 0.5 ? "#ffb965" : "#986b45");
+    }
+    const cloudMaterial = this.materials.get("cloud");
+    if (cloudMaterial instanceof THREE.MeshStandardMaterial) {
+      cloudMaterial.color.set(preset.lampIntensity > 0.8 ? "#d9b8c8" : "#dce5e2");
+    }
+    this.lastLightingUpdateAt = now;
+  }
+
+  private mixLighting(from: LightingPreset, to: LightingPreset, amount: number): LightingPreset {
+    const mixColor = (start: string, end: string): string =>
+      `#${new THREE.Color(start).lerp(new THREE.Color(end), amount).getHexString()}`;
+    const mixNumber = (start: number, end: number): number => THREE.MathUtils.lerp(start, end, amount);
+    return {
+      skyTop: mixColor(from.skyTop, to.skyTop),
+      skyHorizon: mixColor(from.skyHorizon, to.skyHorizon),
+      skyGround: mixColor(from.skyGround, to.skyGround),
+      fog: mixColor(from.fog, to.fog),
+      hemisphere: mixColor(from.hemisphere, to.hemisphere),
+      ground: mixColor(from.ground, to.ground),
+      sun: mixColor(from.sun, to.sun),
+      fill: mixColor(from.fill, to.fill),
+      ambientIntensity: mixNumber(from.ambientIntensity, to.ambientIntensity),
+      sunIntensity: mixNumber(from.sunIntensity, to.sunIntensity),
+      fillIntensity: mixNumber(from.fillIntensity, to.fillIntensity),
+      lampIntensity: mixNumber(from.lampIntensity, to.lampIntensity),
+      sunPosition: [
+        mixNumber(from.sunPosition[0], to.sunPosition[0]),
+        mixNumber(from.sunPosition[1], to.sunPosition[1]),
+        mixNumber(from.sunPosition[2], to.sunPosition[2]),
+      ],
+    };
   }
 
   private createMap(): void {
@@ -687,7 +1151,7 @@ export class GameRenderer {
       platform: this.platformTexture,
     };
     const colors: Record<string, string> = {
-      floor: "#fff8e4", wall: "#fff8e8", cover: "#e1d8c5", crate: "#fff0d7", platform: "#fff5db",
+      floor: "#d8cfb9", wall: "#ded3bd", cover: "#d2c7b1", crate: "#ddc7a4", platform: "#d7cdb6",
     };
     for (const block of ARENA_BLOCKS) {
       const materialKey = `map:${block.material}`;
@@ -765,20 +1229,153 @@ export class GameRenderer {
   }
 
   private createArenaDecorations(): void {
-    this.createSun();
     this.createClouds();
     this.createBanners();
+    this.createAmbientProps();
+    this.createDistantSkyline();
+    this.createSiteMarkersAndWatchtowers();
   }
 
-  private createSun(): void {
-    const sunMaterial = this.getBasicMaterial("sun-disc", "#ffe1a0", 1);
-    const sun = new THREE.Mesh(new THREE.SphereGeometry(3.1, 16, 12), sunMaterial);
-    sun.position.set(-22, 27, -39);
-    this.scene.add(sun);
-    this.worldRoots.push(sun);
-    const glow = new THREE.PointLight("#ffe2ab", 1.3, 48, 2);
-    glow.position.copy(sun.position);
-    this.scene.add(glow);
+  private createEnvironmentalAccents(): void {
+    const turbineFrame = this.getStandardMaterial("horizon-turbine-frame", "#535b5b", 0.8);
+    const turbineBlade = this.getStandardMaterial("horizon-turbine-blade", "#a5aca5", 0.68);
+    const turbineHub = this.getBasicMaterial("horizon-turbine-hub", "#d8b66e", 0.9);
+    const rotorGeometry = new THREE.BoxGeometry(0.16, 3.15, 0.24);
+    for (const [index, [x, z]] of [[-45, -45], [45, -45], [-45, 45], [45, 45]].entries()) {
+      const mast = new THREE.Mesh(new THREE.BoxGeometry(0.42, 9, 0.42), turbineFrame);
+      mast.position.set(x!, 4.5, z!);
+      const rotor = new THREE.Group();
+      rotor.position.set(x!, 9.1, z!);
+      const hub = new THREE.Mesh(new THREE.SphereGeometry(0.36, 8, 6), turbineHub);
+      rotor.add(hub);
+      for (let blade = 0; blade < 3; blade++) {
+        const vane = new THREE.Mesh(rotorGeometry, turbineBlade);
+        vane.position.y = 1.72;
+        vane.rotation.z = blade * (Math.PI * 2 / 3);
+        rotor.add(vane);
+      }
+      const shadowMaterial = this.getBasicMaterial("arena-soft-shadow", "#111617", 0.16);
+      const shadow = new THREE.Mesh(new THREE.CircleGeometry(2.6, 24), shadowMaterial);
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.set(Math.sign(x!) * 27, 0.018, Math.sign(z!) * 27);
+      this.scene.add(mast, rotor, shadow);
+      this.worldRoots.push(mast, rotor, shadow);
+      this.turbines.push({ rotor, phase: index * 0.7, speed: index % 2 ? -0.00016 : 0.00016 });
+    }
+
+    const holoMaterial = this.getBasicMaterial("mid-holo-ring", "#76e9e3", 0.22);
+    holoMaterial.blending = THREE.AdditiveBlending;
+    holoMaterial.depthWrite = false;
+    for (const [index, [radius, tilt]] of [[1.9, 0.16], [2.2, -0.13]].entries()) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.025, 4, 48), holoMaterial);
+      ring.position.set(0, 2.065 + index * 0.015, 0);
+      ring.rotation.x = Math.PI / 2 + tilt!;
+      this.scene.add(ring);
+      this.worldRoots.push(ring);
+      this.holoRings.push(ring);
+    }
+
+    const ivyStem = this.getBasicMaterial("wall-ivy-stem", "#385946", 0.9);
+    const ivyLeaf = this.getBasicMaterial("wall-ivy-leaf", "#627d56", 0.84);
+    ivyLeaf.side = THREE.DoubleSide;
+    for (const side of [-1, 1]) {
+      for (const offset of [-13, 0, 13]) {
+        const points = Array.from({ length: 8 }, (_, index) => new THREE.Vector3(
+          side * 31.18,
+          1.2 + index * 0.88,
+          offset + Math.sin(index * 0.9 + offset) * 0.22,
+        ));
+        const vine = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 20, 0.035, 4, false),
+          ivyStem,
+        );
+        this.scene.add(vine);
+        this.worldRoots.push(vine);
+        for (let index = 1; index < points.length; index += 2) {
+          const leaf = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.16), ivyLeaf);
+          leaf.position.copy(points[index]!);
+          leaf.position.x += side * 0.09;
+          leaf.rotation.set(0.15, side < 0 ? 0 : Math.PI, (index % 2 ? 0.55 : -0.55) * side);
+          this.scene.add(leaf);
+          this.worldRoots.push(leaf);
+        }
+      }
+    }
+  }
+
+  private createSiteMarkersAndWatchtowers(): void {
+    const markerTexture = pixelTexture(96, 48, (context) => {
+      context.fillStyle = "rgba(17, 25, 27, .7)";
+      context.fillRect(0, 0, 96, 48);
+      context.strokeStyle = "#d7bd7d";
+      context.lineWidth = 3;
+      context.strokeRect(3, 3, 90, 42);
+      context.fillStyle = "#f0d59a";
+      context.font = "bold 28px monospace";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText("MID", 48, 25);
+    });
+    this.avatarTextures.set("site-marker", markerTexture);
+    const markerMaterial = new THREE.MeshBasicMaterial({
+      map: markerTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.materials.set("site-marker", markerMaterial);
+    for (const [x, z, label] of [[-20, 0, "A"], [0, 18, "MID"], [20, 0, "B"]] as const) {
+      const texture = label === "MID" ? markerTexture : pixelTexture(96, 48, (context) => {
+        context.fillStyle = "rgba(17, 25, 27, .7)";
+        context.fillRect(0, 0, 96, 48);
+        context.strokeStyle = "#d7bd7d";
+        context.lineWidth = 3;
+        context.strokeRect(3, 3, 90, 42);
+        context.fillStyle = "#f0d59a";
+        context.font = "bold 30px monospace";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(label, 48, 25);
+      });
+      if (label !== "MID") this.avatarTextures.set(`site-marker-${label}`, texture);
+      const material = label === "MID" ? markerMaterial : new THREE.MeshBasicMaterial({
+        map: texture, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      });
+      if (label !== "MID") this.materials.set(`site-marker-${label}`, material);
+      const marker = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 1.25), material);
+      marker.rotation.x = -Math.PI / 2;
+      marker.position.set(x, 0.012, z);
+      this.scene.add(marker);
+      this.worldRoots.push(marker);
+    }
+
+    const towerMaterial = this.getStandardMaterial("watchtower-frame", "#555d5b", 0.55);
+    towerMaterial.metalness = 0.24;
+    const trimMaterial = this.getStandardMaterial("watchtower-trim", "#b49a6f", 0.68);
+    for (const [x, z] of [[-30.6, -30.6], [30.6, -30.6], [-30.6, 30.6], [30.6, 30.6]]) {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.24, 4.6), trimMaterial);
+      deck.position.set(x!, 12.2, z!);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.3, 5.1), towerMaterial);
+      roof.position.set(x!, 14.3, z!);
+      this.scene.add(deck, roof);
+      this.worldRoots.push(deck, roof);
+      for (const side of [-1, 1]) {
+        const railX = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.05, 4.1), towerMaterial);
+        railX.position.set(x! + side * 2.15, 12.85, z!);
+        const railZ = new THREE.Mesh(new THREE.BoxGeometry(4.1, 1.05, 0.1), towerMaterial);
+        railZ.position.set(x!, 12.85, z! + side * 2.15);
+        this.scene.add(railX, railZ);
+        this.worldRoots.push(railX, railZ);
+      }
+    }
+
+    const neon = this.getBasicMaterial("perimeter-neon", "#62cfd2", 0.12);
+    this.perimeterNeonMaterials.push(neon);
+    for (const side of [-1, 1]) {
+      const xStrip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.12, 59), neon);
+      xStrip.position.set(side * 30.94, 5.3, 0);
+      const zStrip = new THREE.Mesh(new THREE.BoxGeometry(59, 0.12, 0.07), neon);
+      zStrip.position.set(0, 5.3, side * 30.94);
+      this.scene.add(xStrip, zStrip);
+      this.worldRoots.push(xStrip, zStrip);
+    }
   }
 
   private createClouds(): void {
@@ -845,6 +1442,186 @@ export class GameRenderer {
     });
   }
 
+  private createAmbientProps(): void {
+    const poleMaterial = this.getStandardMaterial("lamp-pole", "#3a4143", 0.68);
+    const frameMaterial = this.getStandardMaterial("lamp-frame", "#6e6250", 0.54);
+    const glowMaterial = this.getStandardMaterial("lamp-glow", "#ffb965", 0.36);
+    glowMaterial.emissive.set("#ff9b42");
+    glowMaterial.emissiveIntensity = 1.4;
+    for (const [index, [x, z]] of [[-27, -27], [27, -27], [-27, 27], [27, 27]].entries()) {
+      const pole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.7, 0.16), poleMaterial);
+      pole.position.set(x!, 2.85, z!);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1, 0.14, 0.14), frameMaterial);
+      arm.position.set(x! + (x! < 0 ? 0.45 : -0.45), 5.42, z!);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.28, 0.4), glowMaterial);
+      lamp.position.set(x! + (x! < 0 ? 0.7 : -0.7), 5.22, z!);
+      const point = new THREE.PointLight("#ffb965", 0.04, 18, 2);
+      point.position.copy(lamp.position);
+      this.scene.add(pole, arm, lamp, point);
+      this.worldRoots.push(pole, arm, lamp);
+      this.cornerLamps.push(point);
+      if (index < 2) this.cornerLampMaterials.push(glowMaterial);
+    }
+    const beaconMaterial = this.getBasicMaterial("roof-beacon", "#ff6955", 0.9);
+    this.beaconMaterials.push(beaconMaterial);
+    for (const [x, z] of [[0, -30.75], [0, 30.75], [-30.75, 0], [30.75, 0]]) {
+      const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.24, 0.65), beaconMaterial);
+      beacon.position.set(x!, 11.9, z!);
+      const light = new THREE.PointLight("#ff765c", 0, 19, 2);
+      light.position.set(x!, 11.4, z!);
+      this.scene.add(beacon, light);
+      this.worldRoots.push(beacon);
+      this.beaconLights.push(light);
+    }
+    const windowMaterial = new THREE.MeshBasicMaterial({
+      color: "#ffbd79", transparent: true, opacity: 0.06, depthWrite: false,
+    });
+    this.materials.set("arena-window-strips", windowMaterial);
+    this.windowMaterials.push(windowMaterial);
+    for (const offset of [-24, -16, -8, 0, 8, 16, 24]) {
+      for (const side of [-1, 1]) {
+        const sideWindow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.3, 1.65), windowMaterial);
+        sideWindow.position.set(side * 30.96, 7.2, offset);
+        this.scene.add(sideWindow);
+        this.worldRoots.push(sideWindow);
+        const endWindow = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.3, 0.045), windowMaterial);
+        endWindow.position.set(offset, 7.2, side * 30.96);
+        this.scene.add(endWindow);
+        this.worldRoots.push(endWindow);
+      }
+    }
+
+    const pillarMaterial = this.getStandardMaterial("lane-pillar", "#8a775b", 0.86);
+    const archMaterial = this.getStandardMaterial("lane-arch", "#b79a70", 0.8);
+    for (const z of [-19, 19]) {
+      for (const x of [-9, 9]) {
+        const left = new THREE.Mesh(new THREE.BoxGeometry(0.62, 4.1, 0.72), pillarMaterial);
+        const right = left.clone();
+        left.position.set(x! - 2.3, 2.05, z!);
+        right.position.set(x! + 2.3, 2.05, z!);
+        const lintel = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.65, 0.9), archMaterial);
+        lintel.position.set(x!, 4.15, z!);
+        this.scene.add(left, right, lintel);
+        this.worldRoots.push(left, right, lintel);
+      }
+    }
+    const pergolaWood = this.getStandardMaterial("pergola-wood", "#705239", 0.84);
+    const pergolaSlat = this.getStandardMaterial("pergola-slat", "#98734a", 0.82);
+    for (const x of [-24, 24]) {
+      for (const z of [-2, 2]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.5, 0.22), pergolaWood);
+        post.position.set(x!, 1.75, z!);
+        this.scene.add(post);
+        this.worldRoots.push(post);
+      }
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.24, 5), pergolaWood);
+      beam.position.set(x!, 3.5, 0);
+      this.scene.add(beam);
+      this.worldRoots.push(beam);
+      for (const z of [-2, -1, 0, 1, 2]) {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 0.13), pergolaSlat);
+        slat.position.set(x! + (x! < 0 ? 0.7 : -0.7), 3.64, z!);
+        this.scene.add(slat);
+        this.worldRoots.push(slat);
+      }
+    }
+
+    const stencilTexture = pixelTexture(128, 32, (context) => {
+      context.fillStyle = "rgba(17, 22, 21, .74)";
+      context.fillRect(0, 0, 128, 32);
+      context.fillStyle = "#d7bf8c";
+      context.font = "bold 19px monospace";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText("BS / 04", 64, 16);
+    });
+    this.avatarTextures.set("crate-stencil", stencilTexture);
+    const stencilMaterial = new THREE.MeshBasicMaterial({
+      map: stencilTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.materials.set("crate-stencil", stencilMaterial);
+    const bracketMaterial = this.getStandardMaterial("crate-bracket", "#726c5d", 0.42);
+    for (const x of [-7, 7]) {
+      for (const z of [-21, 21]) {
+        const front = z < 0 ? -1 : 1;
+        const stencil = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 0.28), stencilMaterial);
+        stencil.position.set(x!, 0.57, z! + front * 1.51);
+        stencil.rotation.y = front < 0 ? Math.PI : 0;
+        this.scene.add(stencil);
+        this.worldRoots.push(stencil);
+        for (const corner of [-1, 1]) {
+          const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.66, 0.06), bracketMaterial);
+          bracket.position.set(x! + corner * 1.43, 0.5, z! + front * 1.53);
+          this.scene.add(bracket);
+          this.worldRoots.push(bracket);
+        }
+      }
+    }
+    const emblem = new THREE.Mesh(
+      new THREE.RingGeometry(1.25, 1.44, 8),
+      new THREE.MeshBasicMaterial({ color: "#d8b56c", transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
+    );
+    emblem.rotation.x = -Math.PI / 2;
+    emblem.position.set(0, 2.014, 0);
+    this.scene.add(emblem);
+    this.worldRoots.push(emblem);
+    const mark = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.15, 1.15),
+      new THREE.MeshBasicMaterial({ color: "#e0c27e", transparent: true, opacity: 0.5, side: THREE.DoubleSide }),
+    );
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.set(0, 2.015, 0);
+    this.scene.add(mark);
+    this.worldRoots.push(mark);
+  }
+
+  private createDistantSkyline(): void {
+    const silhouettes = [
+      { x: -76, z: -47, width: 13, height: 22, depth: 12 },
+      { x: -53, z: -71, width: 9, height: 36, depth: 10 },
+      { x: -20, z: -88, width: 15, height: 28, depth: 13 },
+      { x: 17, z: -78, width: 11, height: 42, depth: 9 },
+      { x: 52, z: -65, width: 16, height: 25, depth: 12 },
+      { x: 79, z: -43, width: 12, height: 34, depth: 11 },
+      { x: -83, z: 32, width: 13, height: 30, depth: 10 },
+      { x: -57, z: 66, width: 12, height: 44, depth: 9 },
+      { x: -22, z: 83, width: 16, height: 28, depth: 12 },
+      { x: 21, z: 82, width: 13, height: 37, depth: 10 },
+      { x: 59, z: 65, width: 17, height: 26, depth: 13 },
+      { x: 82, z: 30, width: 12, height: 39, depth: 10 },
+    ];
+    const materials = [
+      this.getStandardMaterial("skyline-a", "#747c81", 1),
+      this.getStandardMaterial("skyline-b", "#858587", 1),
+      this.getStandardMaterial("skyline-c", "#68777a", 1),
+    ];
+    silhouettes.forEach((building, index) => {
+      const base = new THREE.Mesh(
+        new THREE.BoxGeometry(building.width, building.height, building.depth),
+        materials[index % materials.length]!,
+      );
+      base.position.set(building.x, building.height / 2 - 1, building.z);
+      this.scene.add(base);
+      this.worldRoots.push(base);
+      const cap = new THREE.Mesh(
+        new THREE.ConeGeometry(building.width * 0.68, 4 + index % 3, 4),
+        materials[(index + 1) % materials.length]!,
+      );
+      cap.position.set(building.x, building.height + 1, building.z);
+      cap.rotation.y = Math.PI / 4;
+      this.scene.add(cap);
+      this.worldRoots.push(cap);
+    });
+    const ridgeMaterial = this.getStandardMaterial("distant-ridge", "#7e898b", 1);
+    for (const [x, z, radius] of [[-93, -24, 17], [-70, 62, 20], [0, -103, 24], [78, -57, 22], [99, 21, 19], [35, 103, 26]]) {
+      const hill = new THREE.Mesh(new THREE.ConeGeometry(radius, radius * 1.25, 6), ridgeMaterial);
+      hill.position.set(x!, radius * 0.48 - 2, z!);
+      hill.rotation.y = Math.PI / 6;
+      this.scene.add(hill);
+      this.worldRoots.push(hill);
+    }
+  }
+
   private createViewModel(): void {
     this.viewModel.position.set(0.18, -0.17, -0.55);
     this.camera.add(this.viewModel);
@@ -853,6 +1630,51 @@ export class GameRenderer {
       this.viewModels.set(classId, group);
       this.viewModel.add(group);
     }
+    this.knifeViewModel.add(this.makeFirstPersonKnife());
+    this.viewModel.add(this.knifeViewModel);
+  }
+
+  private makeFirstPersonKnife(): THREE.Group {
+    const group = new THREE.Group();
+    const dark = this.makeViewMaterial("#252c2c", 0.54, 0.16);
+    const metal = this.makeViewMaterial("#b4c3c0", 0.24, 0.82);
+    const edge = new THREE.LineBasicMaterial({ color: "#e5ffff" });
+    this.viewModelMaterials.push(edge);
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.3, 0.12), dark);
+    handle.position.set(0, -0.2, 0.02);
+    group.add(handle);
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.055, 0.11), metal);
+    guard.position.set(0, -0.035, 0.02);
+    group.add(guard);
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.07, 0);
+    shape.lineTo(0.07, 0.02);
+    shape.quadraticCurveTo(0.12, 0.32, 0.015, 0.76);
+    shape.quadraticCurveTo(-0.005, 0.51, -0.045, 0.26);
+    shape.closePath();
+    const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {
+      depth: 0.035, bevelEnabled: true, bevelSegments: 1, steps: 1, bevelSize: 0.012, bevelThickness: 0.01,
+    }), metal);
+    blade.rotation.x = -Math.PI / 2;
+    blade.position.z = -0.005;
+    group.add(blade);
+    const edgeGeometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-0.055, 0.02, 0.015),
+      new THREE.Vector3(-0.025, 0.25, 0.015),
+      new THREE.Vector3(0.03, 0.51, 0.015),
+      new THREE.Vector3(0.018, 0.73, 0.015),
+    ]);
+    const edgeLine = new THREE.Line(edgeGeometry, edge);
+    edgeLine.rotation.x = -Math.PI / 2;
+    group.add(edgeLine);
+    for (let index = 0; index < 4; index++) {
+      const wrap = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.018, 0.13), metal);
+      wrap.position.set(0, -0.29 + index * 0.055, 0.02);
+      group.add(wrap);
+    }
+    group.position.set(0.05, -0.04, -0.12);
+    group.rotation.z = -0.08;
+    return group;
   }
 
   private makeFirstPersonWeapon(classId: ClassId): THREE.Group {
@@ -1009,6 +1831,36 @@ export class GameRenderer {
       addBox(weaponGroup, dark, [0.11, 0.25, 0.13], [0, -0.16, -0.08]);
       addBox(weaponGroup, dark, [0.12, 0.13, 0.2], [0, 0, 0.21]);
     }
+    const knifeGroup = new THREE.Group();
+    knifeGroup.position.set(0.02, 1.06, -0.35);
+    group.add(knifeGroup);
+    const knifeHandle = addBox(knifeGroup, dark, [0.1, 0.27, 0.1], [0, -0.15, 0.04]);
+    knifeHandle.rotation.x = -0.08;
+    addBox(knifeGroup, metal, [0.21, 0.045, 0.09], [0, -0.005, 0.04]);
+    const knifeShape = new THREE.Shape();
+    knifeShape.moveTo(-0.055, 0);
+    knifeShape.lineTo(0.055, 0.02);
+    knifeShape.quadraticCurveTo(0.09, 0.24, 0.01, 0.55);
+    knifeShape.quadraticCurveTo(-0.005, 0.36, -0.04, 0.18);
+    knifeShape.closePath();
+    const knifeBlade = new THREE.Mesh(new THREE.ExtrudeGeometry(knifeShape, {
+      depth: 0.025, bevelEnabled: true, bevelSegments: 1, steps: 1, bevelSize: 0.008, bevelThickness: 0.008,
+    }), metal);
+    knifeBlade.rotation.x = -Math.PI / 2;
+    knifeGroup.add(knifeBlade);
+    const knifeEdgeMaterial = new THREE.LineBasicMaterial({ color: "#e5ffff" });
+    materials.push(knifeEdgeMaterial);
+    const knifeEdge = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.04, 0.02, 0.014),
+        new THREE.Vector3(-0.02, 0.19, 0.014),
+        new THREE.Vector3(0.025, 0.37, 0.014),
+        new THREE.Vector3(0.012, 0.52, 0.014),
+      ]),
+      knifeEdgeMaterial,
+    );
+    knifeEdge.rotation.x = -Math.PI / 2;
+    knifeGroup.add(knifeEdge);
     const muzzleMaterial = new THREE.MeshBasicMaterial({
       color: "#fff0a1", transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
     });
@@ -1049,56 +1901,180 @@ export class GameRenderer {
     return {
       group,
       target: new THREE.Vector3(player.position.x, player.position.y, player.position.z),
-      torso, headGroup, leftLeg, rightLeg, leftArm, rightArm, weaponGroup,
+      history: [],
+      torso, headGroup, leftLeg, rightLeg, leftArm, rightArm, weaponGroup, knifeGroup,
       nameplate, healthBar, healthTexture: health.texture, shadow, shield,
-      shieldMaterial: outlineMaterial, muzzle, muzzleMaterial,
+      shieldMaterial: outlineMaterial, muzzle, muzzleMaterial, knifeSlashUntil: 0,
+      weaponSlot: player.weaponSlot, weaponChangedAt: performance.now(),
       materials: uniqueMaterials, standardMaterials,
       health: player.health, drawnHealth: Math.ceil(player.health), flashUntil: 0, muzzleUntil: 0,
       crouchBlend: player.crouching ? 1 : 0, deathStartedAt: player.alive ? 0 : performance.now(),
-      wasAlive: player.alive,
+      wasAlive: player.alive, shieldFlashUntil: 0,
     };
   }
 
   private addTracerSegment(from: THREE.Vector3, to: THREE.Vector3, color: string, lifetime: number): void {
-    while (this.tracers.length >= 28) {
-      const oldest = this.tracers.shift()!;
-      this.scene.remove(oldest.line);
-      oldest.line.geometry.dispose();
-      (oldest.line.material as THREE.Material).dispose();
+    let tracer = this.tracerPool.pop();
+    if (!tracer) {
+      tracer = this.tracers.shift();
+      if (!tracer) return;
     }
-    const geometry = new THREE.BufferGeometry().setFromPoints([from, to]);
-    const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.72 });
-    const line = new THREE.Line(geometry, material);
-    this.scene.add(line);
-    this.tracers.push({ line, expiresAt: performance.now() + lifetime });
+    const difference = to.clone().sub(from);
+    const length = Math.max(0.01, difference.length());
+    const direction = difference.normalize();
+    tracer.group.visible = true;
+    tracer.group.position.copy(from).add(to).multiplyScalar(0.5);
+    tracer.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+    tracer.group.children[0]!.scale.y = length;
+    tracer.group.children[1]!.scale.y = length * 0.97;
+    tracer.materials[0]!.color.set(color);
+    tracer.materials[1]!.color.set(color);
+    tracer.materials[0]!.opacity = 0.18;
+    tracer.materials[1]!.opacity = 0.9;
+    tracer.expiresAt = performance.now() + lifetime;
+    tracer.duration = lifetime;
+    this.tracers.push(tracer);
   }
 
   private addImpactSpark(position: THREE.Vector3, direction: Vec3): void {
-    while (this.sparks.length >= 16) {
-      const oldest = this.sparks.shift()!;
-      this.scene.remove(oldest.points);
-      oldest.points.geometry.dispose();
-      (oldest.points.material as THREE.Material).dispose();
+    const block = this.nearestSurface(position);
+    const color = block?.material === "crate" ? "#b78551"
+      : block?.material === "wall" ? "#c1a77c"
+        : block?.material === "platform" ? "#c8b995" : "#a99272";
+    for (let index = 0; index < 6; index++) {
+      const chip = this.takeChip(position, color);
+      chip.velocity.set(
+        direction.x * 1.4 + (Math.random() - 0.5) * 4,
+        direction.y * 1.4 + 1 + Math.random() * 3,
+        direction.z * 1.4 + (Math.random() - 0.5) * 4,
+      );
+      chip.expiresAt = performance.now() + 560 + Math.random() * 240;
     }
-    const velocities: THREE.Vector3[] = [];
-    const vertices: number[] = [];
-    for (let index = 0; index < 8; index++) {
-      vertices.push(position.x, position.y, position.z);
-      velocities.push(new THREE.Vector3(
-        direction.x * 1.2 + (Math.random() - 0.5) * 4,
-        direction.y * 1.2 + Math.random() * 3,
-        direction.z * 1.2 + (Math.random() - 0.5) * 4,
-      ));
+  }
+
+  private spawnVoxelBurst(position: THREE.Vector3, color: string, count: number): void {
+    for (let index = 0; index < count; index++) {
+      const chip = this.takeChip(position, color);
+      const direction = new THREE.Vector3(
+        Math.random() - 0.5,
+        Math.random() * 0.9 + 0.15,
+        Math.random() - 0.5,
+      ).normalize();
+      chip.velocity.copy(direction.multiplyScalar(2 + Math.random() * 4));
+      chip.expiresAt = performance.now() + 720 + Math.random() * 300;
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-    const material = new THREE.PointsMaterial({
-      color: "#ffd17b", size: 0.13, transparent: true, opacity: 0.9, depthWrite: false,
+  }
+
+  private takeChip(position: THREE.Vector3, color: string): VoxelParticle {
+    let chip = this.chipPool.pop();
+    if (!chip) {
+      chip = this.activeChips.shift();
+      if (!chip) throw new Error("Voxel particle pool is empty.");
+      chip.mesh.visible = false;
+    }
+    chip.mesh.position.copy(position);
+    chip.mesh.scale.setScalar(0.045 + Math.random() * 0.055);
+    chip.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    chip.mesh.visible = true;
+    chip.bounces = 0;
+    chip.expiresAt = performance.now() + 700;
+    const material = chip.mesh.material as THREE.MeshBasicMaterial;
+    material.color.set(color);
+    material.opacity = 0.95;
+    this.activeChips.push(chip);
+    return chip;
+  }
+
+  private nearestSurface(position: THREE.Vector3): (typeof ARENA_BLOCKS)[number] | undefined {
+    let nearest: (typeof ARENA_BLOCKS)[number] | undefined;
+    let distance = Infinity;
+    for (const block of ARENA_BLOCKS) {
+      const dx = Math.max(block.min.x - position.x, 0, position.x - block.max.x);
+      const dy = Math.max(block.min.y - position.y, 0, position.y - block.max.y);
+      const dz = Math.max(block.min.z - position.z, 0, position.z - block.max.z);
+      const candidate = dx * dx + dy * dy + dz * dz;
+      if (candidate < distance) {
+        nearest = block;
+        distance = candidate;
+      }
+    }
+    return nearest;
+  }
+
+  private addImpactDecal(position: THREE.Vector3, direction: Vec3): void {
+    let decal = this.decalPool.pop();
+    if (!decal) decal = this.activeDecals.shift();
+    if (!decal) return;
+    const normal = new THREE.Vector3(-direction.x, -direction.y, -direction.z).normalize();
+    decal.mesh.position.copy(position).addScaledVector(normal, 0.015);
+    decal.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+    decal.mesh.visible = true;
+    decal.material.opacity = 0.7;
+    decal.expiresAt = performance.now() + 8_000;
+    this.activeDecals.push(decal);
+  }
+
+  private createEffectPools(): void {
+    for (let index = 0; index < 28; index++) {
+      const group = new THREE.Group();
+      const glowMaterial = new THREE.MeshBasicMaterial({
+        color: "#ffffff", transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+      });
+      const coreMaterial = new THREE.MeshBasicMaterial({
+        color: "#ffffff", transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+      });
+      group.add(
+        new THREE.Mesh(this.tracerGlowGeometry, glowMaterial),
+        new THREE.Mesh(this.tracerCoreGeometry, coreMaterial),
+      );
+      group.visible = false;
+      this.scene.add(group);
+      this.tracerPool.push({
+        group,
+        materials: [glowMaterial, coreMaterial],
+        expiresAt: 0,
+        duration: 0,
+      });
+    }
+    const chipGeometry = new THREE.BoxGeometry(1, 1, 1);
+    for (let index = 0; index < 72; index++) {
+      const material = new THREE.MeshBasicMaterial({
+        color: "#b8a37e", transparent: true, opacity: 0, depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(chipGeometry, material);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.chipPool.push({ mesh, velocity: new THREE.Vector3(), expiresAt: 0, bounces: 0 });
+    }
+    for (let index = 0; index < 32; index++) {
+      const material = new THREE.MeshBasicMaterial({
+        color: "#29241e", transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), material);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.decalPool.push({ mesh, material, expiresAt: 0 });
+    }
+    const shellGeometry = new THREE.BoxGeometry(0.045, 0.035, 0.09);
+    const shellMaterial = new THREE.MeshStandardMaterial({
+      color: "#c99a4b", metalness: 0.75, roughness: 0.28,
     });
-    const points = new THREE.Points(geometry, material);
-    points.frustumCulled = false;
-    this.scene.add(points);
-    this.sparks.push({ points, velocities, expiresAt: performance.now() + 240 });
+    for (let index = 0; index < 12; index++) {
+      const mesh = new THREE.Mesh(shellGeometry, shellMaterial);
+      mesh.visible = false;
+      this.camera.add(mesh);
+      this.shellCasings.push({ mesh, velocity: new THREE.Vector3(), expiresAt: 0 });
+    }
+  }
+
+  private ejectShell(): void {
+    const shell = this.shellCasings.find((casing) => !casing.mesh.visible);
+    if (!shell) return;
+    shell.mesh.visible = true;
+    shell.mesh.position.set(0.47, -0.28, -0.48);
+    shell.mesh.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+    shell.velocity.set(1.5 + Math.random() * 1.3, 1.2 + Math.random() * 1.2, Math.random() * 0.8);
+    shell.expiresAt = performance.now() + 900;
   }
 
   private getAvatarTexture(key: string, create: () => THREE.CanvasTexture): THREE.CanvasTexture {
@@ -1145,6 +2121,33 @@ export class GameRenderer {
     return this.latestPlayers.find((player) => player.id === id);
   }
 
+  private interpolatePlayer(player: PublicPlayer, history: RemoteRenderFrame[], time: number): PublicPlayer {
+    if (history.length < 2 || !Number.isFinite(time)) {
+      const latest = history[history.length - 1];
+      return latest ? { ...player, ...latest } : player;
+    }
+    let before = history[0]!;
+    for (const after of history) {
+      if (after.time >= time) {
+        if (after === before || after.time <= before.time) return { ...player, ...after };
+        const amount = clampNumber((time - before.time) / (after.time - before.time), 0, 1);
+        return {
+          ...player,
+          position: interpolateVec3(before.position, after.position, amount),
+          velocity: interpolateVec3(before.velocity, after.velocity, amount),
+          yaw: before.yaw + wrapAngle(after.yaw - before.yaw) * amount,
+          pitch: before.pitch + (after.pitch - before.pitch) * amount,
+          crouching: amount < 0.5 ? before.crouching : after.crouching,
+          isSliding: amount < 0.5 ? before.isSliding : after.isSliding,
+          onGround: amount < 0.5 ? before.onGround : after.onGround,
+          alive: amount < 0.5 ? before.alive : after.alive,
+        };
+      }
+      before = after;
+    }
+    return { ...player, ...history[history.length - 1]! };
+  }
+
   private resize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
@@ -1156,4 +2159,16 @@ export class GameRenderer {
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function interpolateVec3(from: Vec3, to: Vec3, amount: number): Vec3 {
+  return {
+    x: from.x + (to.x - from.x) * amount,
+    y: from.y + (to.y - from.y) * amount,
+    z: from.z + (to.z - from.z) * amount,
+  };
+}
+
+function wrapAngle(angle: number): number {
+  return ((angle + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
 }

@@ -1,7 +1,8 @@
 import { ARENA_BLOCKS } from "./map";
 import {
   clamp, CROUCH_HEIGHT, FIXED_DT, HEAD_HEIGHT, HEAD_WIDTH, MAX_HORIZONTAL_SPEED, PLAYER_DEPTH, PLAYER_WIDTH,
-  STAND_HEIGHT, STEP_HEIGHT, type AABB, type InputPacket, type PhysicsState, type Vec3,
+  STAND_HEIGHT, STEP_HEIGHT, type AABB, type InputPacket, type PhysicsState, type Vec3, type WeaponSlot,
+  wrapYaw,
 } from "./types";
 import { WEAPONS } from "./weapons";
 
@@ -89,13 +90,15 @@ export function stepPlayerPhysics(
   input: Pick<InputPacket, "moveF" | "moveR" | "jump" | "crouch" | "ads" | "yaw">,
   classId: keyof typeof WEAPONS,
   dt = FIXED_DT,
+  weaponSlot: WeaponSlot = "primary",
 ): void {
   const frame = Math.min(dt, 0.05);
   const previousGrounded = state.onGround;
   const wasSliding = state.isSliding;
   state.jumpBuffer = input.jump ? 0.1 : Math.max(0, state.jumpBuffer - frame);
   state.coyoteTime = state.onGround ? 0.08 : Math.max(0, state.coyoteTime - frame);
-  const speed = WEAPONS[classId].speed * (input.ads ? 0.78 : 1);
+  const speed = WEAPONS[classId].speed * (weaponSlot === "knife" ? 1.2 : 1)
+    * (input.ads && weaponSlot === "primary" ? 0.78 : 1);
 
   if (input.crouch && state.onGround && Math.hypot(state.velocity.x, state.velocity.z) > 5) {
     state.isSliding = true;
@@ -150,8 +153,9 @@ export function stepPlayerPhysics(
   }
 
   const horizontalSpeed = Math.hypot(state.velocity.x, state.velocity.z);
-  if (horizontalSpeed > MAX_HORIZONTAL_SPEED) {
-    const scale = MAX_HORIZONTAL_SPEED / horizontalSpeed;
+  const maxHorizontalSpeed = MAX_HORIZONTAL_SPEED * (weaponSlot === "knife" ? 1.2 : 1);
+  if (horizontalSpeed > maxHorizontalSpeed) {
+    const scale = maxHorizontalSpeed / horizontalSpeed;
     state.velocity.x *= scale;
     state.velocity.z *= scale;
   }
@@ -191,6 +195,17 @@ export function rayAabb(origin: Vec3, direction: Vec3, box: AABB, maxDistance = 
   return far < 0 || near > maxDistance ? null : Math.max(0, near);
 }
 
+export function getAimDirection(yaw: number, pitch: number): Vec3 {
+  const normalizedYaw = wrapYaw(yaw);
+  const clampedPitch = clamp(pitch, -1.55, 1.55);
+  const horizontal = Math.cos(clampedPitch);
+  return {
+    x: -Math.sin(normalizedYaw) * horizontal,
+    y: Math.sin(clampedPitch),
+    z: -Math.cos(normalizedYaw) * horizontal,
+  };
+}
+
 export function playerBodyBoxes(position: Vec3, crouching: boolean): { body: AABB; head: AABB } {
   const height = crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
   const headHeight = Math.min(HEAD_HEIGHT, height * 0.4);
@@ -205,4 +220,25 @@ export function playerBodyBoxes(position: Vec3, crouching: boolean): { body: AAB
     material: "cover" as const,
   };
   return { body, head };
+}
+
+export function playerShotBoxes(position: Vec3, crouching: boolean): { body: AABB; head: AABB } {
+  const boxes = playerBodyBoxes(position, crouching);
+  const expand = (box: AABB, horizontal: number, vertical: number): AABB => ({
+    ...box,
+    min: {
+      x: box.min.x - horizontal,
+      y: box.min.y - vertical,
+      z: box.min.z - horizontal,
+    },
+    max: {
+      x: box.max.x + horizontal,
+      y: box.max.y + vertical,
+      z: box.max.z + horizontal,
+    },
+  });
+  return {
+    body: expand(boxes.body, 0.07, 0.05),
+    head: expand(boxes.head, 0.06, 0.04),
+  };
 }

@@ -4,6 +4,7 @@ import { WEAPONS } from "../shared/weapons";
 import type { ConnectionStatus } from "./network";
 import type { GameAudio } from "./audio";
 import { isTouchDevice, type TouchControlElements } from "./input";
+import { DEFAULT_SETTINGS, nextTimeOfDay, type PlayerSettings, type TimeOfDay } from "./settings";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -30,6 +31,7 @@ export class GameHud {
   private readonly deathOverlay = element("section", "death-overlay hidden");
   private readonly podiumOverlay = element("section", "podium-overlay hidden");
   private readonly scopeOverlay = element("div", "scope-overlay hidden");
+  private readonly settingsOverlay = element("section", "settings-overlay hidden");
   private readonly nameInput = element("input", "name-input");
   private readonly roomCodeInput = element("input", "room-code-input");
   private readonly roomFeedback = element("p", "room-feedback");
@@ -68,17 +70,23 @@ export class GameHud {
   private readonly queuedClass = element("span", "queued-class");
   private readonly deathQueuedClass = element("span", "queued-class");
   private readonly muteButton = element("button", "mute-button", "SOUND ON");
+  private readonly startMuteButton = element("button", "icon-pill", "♪");
+  private readonly startTimeButton = element("button", "icon-pill", "☼ DAY");
+  private readonly pauseSettingsButton = element("button", "reconnect-button", "⚙ SETTINGS");
+  private readonly settingsReadouts = new Map<keyof PlayerSettings, HTMLOutputElement>();
+  private settings: PlayerSettings;
   private readonly classCards = new Map<ClassId, HTMLButtonElement>();
   private readonly touchMode: boolean;
   private touchRoot: HTMLDivElement | null = null;
   private touchElements: TouchControlElements | null = null;
-  private touchAdsButton: HTMLButtonElement | null = null;
+  private touchSwapButton: HTMLButtonElement | null = null;
   private touchMuteButton: HTMLButtonElement | null = null;
   private rotateOverlay: HTMLDivElement | null = null;
   private selectedClass: ClassId = "triggerman";
   private localId: string | null = null;
   private lastKillAt = 0;
   private readonly feedEntries: HTMLElement[] = [];
+  private readonly floatingDamage: HTMLElement[] = [];
   private connectedOnce = false;
   private scoreboardHeld = false;
   private currentPhase: MatchPhase = "PLAYING";
@@ -98,9 +106,13 @@ export class GameHud {
       resume: () => void;
       classSelect: (index: number) => void;
       pause: (paused: boolean) => void;
+      settingsChanged: (settings: PlayerSettings) => void;
+      swapWeapon: () => void;
     },
+    initialSettings: PlayerSettings = DEFAULT_SETTINGS,
   ) {
     this.touchMode = isTouchDevice();
+    this.settings = { ...initialSettings };
     this.developerCredit.textContent = "Created by Srihari Yogaprasad";
     document.body.classList.toggle("touch-device", this.touchMode);
     this.buildStartOverlay();
@@ -116,6 +128,7 @@ export class GameHud {
     root.append(
       this.startOverlay, this.gameHud, this.scoreboard, this.deathOverlay,
       this.podiumOverlay, this.reconnectOverlay, this.pauseOverlay,
+      this.settingsOverlay,
       ...(this.touchRoot ? [this.touchRoot] : []),
       ...(this.rotateOverlay ? [this.rotateOverlay] : []),
       this.developerCredit,
@@ -160,6 +173,7 @@ export class GameHud {
     this.connectedOnce = true;
     this.startOverlay.classList.add("hidden");
     this.gameHud.classList.remove("hidden");
+    this.developerCredit.classList.add("hidden");
     this.reconnectOverlay.classList.add("hidden");
   }
 
@@ -212,16 +226,22 @@ export class GameHud {
   addKill(event: KillEvent, localName: string): void {
     const row = element("div", `feed-entry${event.killer === localName ? " feed-local" : ""}`);
     const killer = element("span", "feed-killer", event.killer);
-    const weapon = element("span", "feed-weapon", ` ${event.weapon} `);
     const victim = element("span", "feed-victim", event.victim);
-    row.append(killer, weapon, victim);
+    row.append(killer);
+    if (event.weapon === "[KNIFE]") {
+      row.append(element("span", "feed-knife-badge", " [KNIFE] "));
+    } else {
+      row.append(element("span", "feed-weapon", ` ${event.weapon} `));
+    }
+    row.append(victim);
     if (event.headshot) row.append(element("span", "feed-headshot", " HS"));
     this.killFeed.prepend(row);
     this.feedEntries.unshift(row);
     while (this.feedEntries.length > 4) this.feedEntries.pop()?.remove();
     if (event.killer === localName) {
       const toast = element("div", "kill-confirmation");
-      toast.append(element("strong", "kill-score", `+${event.headshot ? 150 : 100}${event.headshot ? " HEADSHOT" : ""}`));
+      const baseAward = (event.weapon === "[KNIFE]" ? 125 : 100) + (event.headshot ? 50 : 0);
+      toast.append(element("strong", "kill-score", `+${baseAward}${event.headshot ? " HEADSHOT" : ""}`));
       if (event.airOrSlide) toast.append(element("span", "kill-bonus", "+25 AIR / SLIDE"));
       this.gameHud.append(toast);
       window.setTimeout(() => toast.remove(), 1_450);
@@ -235,11 +255,46 @@ export class GameHud {
     }
   }
 
-  showHit(headshot: boolean): void {
+  showHit(headshot: boolean, blocked: "shield" | null = null): void {
+    if (blocked === "shield") {
+      const label = element("div", "shield-hit-label", "SHIELD");
+      this.gameHud.append(label);
+      window.setTimeout(() => label.remove(), 650);
+      return;
+    }
     this.lastKillAt = performance.now();
     this.hitmarker.classList.toggle("headshot", headshot);
     this.hitmarker.classList.add("visible");
     window.setTimeout(() => this.hitmarker.classList.remove("visible"), 140);
+  }
+
+  showFloatingDamage(
+    point: { x: number; y: number } | null,
+    damage: number,
+    headshot: boolean,
+    isKill: boolean,
+    blocked: "shield" | null,
+  ): void {
+    if (!point) return;
+    const label = blocked === "shield" ? "SHIELD" : `${Math.max(0, Math.round(damage))}${headshot ? "!" : ""}`;
+    const node = element("span", `floating-damage${headshot ? " floating-headshot" : ""}${blocked ? " floating-shield" : ""}`, label);
+    node.style.left = `${point.x}px`;
+    node.style.top = `${point.y}px`;
+    this.gameHud.append(node);
+    this.floatingDamage.push(node);
+    while (this.floatingDamage.length > 12) this.floatingDamage.shift()?.remove();
+    window.setTimeout(() => {
+      node.remove();
+      const index = this.floatingDamage.indexOf(node);
+      if (index >= 0) this.floatingDamage.splice(index, 1);
+    }, 900);
+    if (isKill) {
+      const killLabel = element("span", "floating-kill", "KILL");
+      killLabel.style.left = `${point.x}px`;
+      killLabel.style.top = `${point.y - 22}px`;
+      this.gameHud.append(killLabel);
+      window.setTimeout(() => killLabel.remove(), 900);
+    }
   }
 
   update(
@@ -269,10 +324,19 @@ export class GameHud {
     if (!local) return this.touchControlsActive;
     this.healthValue.textContent = String(Math.ceil(local.health));
     this.healthFill.style.width = `${Math.max(0, local.health / local.maxHealth) * 100}%`;
-    this.classLabel.textContent = WEAPONS[local.classId].className;
-    this.ammoValue.textContent = local.reloading ? "RELOAD" : String(local.ammo);
-    this.ammoMax.textContent = local.reloading ? "" : `/ ${WEAPONS[local.classId].magazine}`;
-    this.reloadFill.style.width = `${local.reloadProgress * 100}%`;
+    const knifeEquipped = local.weaponSlot === "knife";
+    this.classLabel.textContent = knifeEquipped ? "COMBAT KNIFE" : WEAPONS[local.classId].className;
+    this.ammoValue.textContent = knifeEquipped ? "∞" : local.reloading ? "RELOAD" : String(local.ammo);
+    this.ammoMax.textContent = knifeEquipped ? "MELEE"
+      : local.reloading ? "" : `/ ${WEAPONS[local.classId].magazine}`;
+    this.reloadFill.style.width = `${knifeEquipped ? 0 : local.reloadProgress * 100}%`;
+    if (this.touchElements) {
+      this.touchElements.fire.textContent = knifeEquipped ? "ATTACK" : "FIRE";
+      this.touchElements.fire.setAttribute("aria-label", knifeEquipped ? "Attack with knife" : "Fire primary weapon");
+      this.touchSwapButton!.textContent = knifeEquipped ? "KNIFE" : "GUN";
+      this.touchSwapButton!.setAttribute("aria-label", knifeEquipped ? "Switch to primary gun" : "Switch to combat knife");
+      this.touchSwapButton!.classList.toggle("active", knifeEquipped);
+    }
     this.shieldLabel.classList.toggle("hidden", !local.spawnShield);
     this.streakLabel.classList.toggle("hidden", local.streak < 3);
     this.streakLabel.textContent = local.streak >= 10 ? `RAMPAGE · ${local.streak}`
@@ -299,7 +363,7 @@ export class GameHud {
       this.lastScoreboardRenderAt = performance.now();
       this.renderScoreboard(players);
     }
-    const scoped = local.classId === "hunter" && ads;
+    const scoped = local.weaponSlot === "primary" && local.classId === "hunter" && ads;
     this.gameHud.classList.toggle("sniper-ads", scoped);
     this.scopeOverlay.classList.toggle("hidden", !scoped);
     const speed = Math.hypot(local.velocity.x, local.velocity.z);
@@ -310,9 +374,22 @@ export class GameHud {
 
   private buildStartOverlay(): void {
     const shell = element("div", "start-card");
-    shell.append(
+    const toolbar = element("nav", "menu-toolbar");
+    const settingsButton = this.makeIconButton("⚙", "Open settings", () => this.openSettings());
+    this.startTimeButton.type = "button";
+    this.startTimeButton.setAttribute("aria-label", "Change time of day");
+    this.startTimeButton.addEventListener("click", () => {
+      this.updateSettings({ timeOfDay: nextTimeOfDay(this.settings.timeOfDay) });
+    });
+    this.startMuteButton.type = "button";
+    this.startMuteButton.setAttribute("aria-label", "Toggle sound");
+    this.startMuteButton.addEventListener("click", () => this.toggleMute());
+    toolbar.append(settingsButton, this.startTimeButton, this.startMuteButton);
+    const hero = element("div", "menu-hero");
+    hero.append(
       element("span", "eyebrow", "INSTANT-PLAY ARENA"),
       element("h1", "game-title", "BLOCKSTRIKE"),
+      element("span", "title-accent"),
       element("p", "game-subtitle", "MOVE FAST. HOLD MID. OWN THE ROUND."),
     );
     const nameLabel = element("label", "field-label", "CALLSIGN");
@@ -322,8 +399,9 @@ export class GameHud {
     this.nameInput.placeholder = "Guest_0000";
     this.nameInput.value = `Guest_${Math.floor(1_000 + Math.random() * 9_000)}`;
     nameLabel.append(this.nameInput);
-    shell.append(nameLabel);
-    const roomLabel = element("label", "field-label", "PRIVATE ROOM CODE · OPTIONAL");
+    const fields = element("div", "menu-fields");
+    fields.append(nameLabel);
+    const roomLabel = element("label", "field-label", "ROOM CODE · OPTIONAL");
     this.roomCodeInput.type = "text";
     this.roomCodeInput.maxLength = 6;
     this.roomCodeInput.autocomplete = "off";
@@ -361,8 +439,7 @@ export class GameHud {
       this.roomFeedback.textContent = "Leave blank for public matchmaking.";
     }
     roomControls.append(this.roomFeedback);
-    shell.append(roomLabel, roomControls);
-    shell.append(element("span", "field-label", "CHOOSE YOUR CLASS"));
+    fields.append(roomLabel, roomControls);
     const cards = element("div", "class-cards");
     for (const classId of CLASS_ORDER) {
       const weapon = WEAPONS[classId];
@@ -373,8 +450,16 @@ export class GameHud {
         element("span", "class-index", String(CLASS_ORDER.indexOf(classId) + 1).padStart(2, "0")),
         element("strong", "class-name", weapon.className),
         element("span", "class-weapon", weapon.weaponName),
-        element("span", "class-stats", `${weapon.maxHealth} HP  ·  ${weapon.speed.toFixed(2)}×  ·  ${weapon.magazine} AMMO`),
+        element("span", "class-stats", `${weapon.maxHealth} HP · ${weapon.speed.toFixed(2)}× SPEED`),
+        element("span", "stat-track", ""),
       );
+      const statTrack = card.lastElementChild;
+      if (statTrack instanceof HTMLElement) {
+        statTrack.append(element("i", "microbar health-microbar"), element("i", "microbar speed-microbar"));
+        statTrack.style.setProperty("--hp", `${weapon.maxHealth}%`);
+        statTrack.style.setProperty("--speed", `${Math.round(weapon.speed / 1.12 * 100)}%`);
+        statTrack.setAttribute("aria-hidden", "true");
+      }
       card.addEventListener("click", () => {
         this.selectedClass = classId;
         this.updateClassSelection();
@@ -383,7 +468,9 @@ export class GameHud {
       cards.append(card);
     }
     this.updateClassSelection();
-    shell.append(cards);
+    const bottom = element("div", "menu-bottom");
+    const classSection = element("div", "class-section");
+    classSection.append(element("span", "field-label", "SELECT OPERATOR"), cards);
     this.playButton.type = "button";
     this.playButton.addEventListener("click", () => {
       const name = this.nameInput.value.replace(/[^a-zA-Z0-9 _-]/g, "").trim().slice(0, 16);
@@ -395,9 +482,15 @@ export class GameHud {
       }
       this.callbacks.play(name, this.selectedClass, rawRoomCode || null);
     });
-    const keys = element("p", "key-legend", "WASD MOVE  ·  SPACE JUMP  ·  SHIFT / C SLIDE  ·  RMB AIM  ·  R RELOAD  ·  TAB SCOREBOARD");
-    shell.append(this.playButton, keys);
+    const playArea = element("div", "play-area");
+    this.playButton.append(element("span", "play-arrow", "↗"));
+    const keys = element("p", "key-legend", "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · RMB AIM · R RELOAD · TAB SCOREBOARD");
+    playArea.append(this.playButton, keys);
+    bottom.append(classSection, playArea);
+    shell.append(toolbar, hero, fields, bottom);
     this.startOverlay.append(shell);
+    this.buildSettingsOverlay();
+    this.refreshSettingLabels();
   }
 
   private buildGameHud(): void {
@@ -502,11 +595,185 @@ export class GameHud {
     const resume = element("button", "reconnect-button", "RESUME");
     resume.type = "button";
     resume.addEventListener("click", this.callbacks.resume);
+    this.pauseSettingsButton.type = "button";
+    this.pauseSettingsButton.addEventListener("click", () => this.openSettings());
     this.pauseOverlay.append(
       element("span", "eyebrow", "PAUSED"),
       element("h2", "reconnect-title", "BACK IN THE ARENA?"),
       resume,
+      this.pauseSettingsButton,
     );
+  }
+
+  private buildSettingsOverlay(): void {
+    const panel = element("div", "settings-panel");
+    const heading = element("div", "settings-heading");
+    heading.append(element("span", "eyebrow", "OPERATOR CONFIG"), element("h2", "settings-title", "SETTINGS"));
+    const close = this.makeIconButton("×", "Close settings", () => this.closeSettings());
+    heading.append(close);
+    panel.append(heading);
+
+    const sliders: {
+      key: "lookSensitivity" | "adsSensitivity" | "fireDragSensitivity" | "fov" | "masterVolume";
+      label: string;
+      min: number;
+      max: number;
+      step: number;
+      suffix: string;
+    }[] = [
+      { key: "lookSensitivity", label: "TURN / LOOK SENSITIVITY", min: 0.2, max: 3, step: 0.1, suffix: "×" },
+      { key: "adsSensitivity", label: "ADS / SCOPE MULTIPLIER", min: 0.2, max: 1.5, step: 0.05, suffix: "×" },
+      { key: "fireDragSensitivity", label: "MOBILE FIRE-DRAG SENSITIVITY", min: 0.2, max: 3, step: 0.1, suffix: "×" },
+      { key: "fov", label: "FIELD OF VIEW", min: 70, max: 105, step: 1, suffix: "°" },
+      { key: "masterVolume", label: "MASTER VOLUME", min: 0, max: 100, step: 1, suffix: "%" },
+    ];
+    for (const slider of sliders) {
+      const row = element("label", "setting-row");
+      const top = element("span", "setting-label", slider.label);
+      const output = element("output", "setting-value");
+      this.settingsReadouts.set(slider.key, output);
+      const input = element("input", "setting-slider");
+      input.type = "range";
+      input.min = String(slider.min);
+      input.max = String(slider.max);
+      input.step = String(slider.step);
+      input.value = String(this.settings[slider.key]);
+      input.addEventListener("input", () => {
+        const value = Number(input.value);
+        this.updateSettings({ [slider.key]: value });
+      });
+      top.append(output);
+      row.append(top, input);
+      panel.append(row);
+    }
+    const selects = [
+      {
+        key: "timeOfDay" as const,
+        label: "TIME OF DAY",
+        options: [["day", "Day · Soft daylight"], ["sunset", "Sunset · Golden hour"], ["night", "Night · Tactical twilight"], ["auto", "Auto cycle"]],
+      },
+      {
+        key: "crosshairColor" as const,
+        label: "CROSSHAIR COLOR",
+        options: [["cyan", "Cyan"], ["green", "Green"], ["white", "White"], ["red", "Red"], ["gold", "Gold"]],
+      },
+    ];
+    for (const selectSetting of selects) {
+      const row = element("label", "setting-row setting-select-row", selectSetting.label);
+      const select = element("select", "setting-select");
+      select.value = String(this.settings[selectSetting.key]);
+      for (const [value, label] of selectSetting.options) {
+        const option = element("option", "", label);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = String(this.settings[selectSetting.key]);
+      select.addEventListener("change", () => {
+        if (selectSetting.key === "timeOfDay") {
+          this.updateSettings({ timeOfDay: select.value as TimeOfDay });
+        } else {
+          this.updateSettings({ crosshairColor: select.value as PlayerSettings["crosshairColor"] });
+        }
+      });
+      row.append(select);
+      panel.append(row);
+    }
+    const muteRow = element("div", "setting-toggle-row");
+    muteRow.append(element("span", "setting-label", "MUTE AUDIO"));
+    const mute = element("button", "setting-toggle", "SOUND ON");
+    mute.type = "button";
+    mute.addEventListener("click", () => this.toggleMute());
+    muteRow.append(mute);
+    panel.append(muteRow);
+    const aimAssistRow = element("div", "setting-toggle-row");
+    aimAssistRow.append(element("span", "setting-label", "MOBILE AIM ASSIST"));
+    const aimAssist = element("button", "setting-toggle aim-assist-toggle");
+    aimAssist.type = "button";
+    aimAssist.addEventListener("click", () => {
+      this.updateSettings({ mobileAimAssist: !this.settings.mobileAimAssist });
+    });
+    aimAssistRow.append(aimAssist);
+    panel.append(aimAssistRow);
+
+    const actions = element("div", "settings-actions");
+    const reset = element("button", "settings-reset", "RESET TO DEFAULT");
+    reset.type = "button";
+    reset.addEventListener("click", () => {
+      this.settings = { ...DEFAULT_SETTINGS };
+      this.audio.setMuted(this.settings.muted);
+      this.audio.setMasterVolume(this.settings.masterVolume / 100);
+      this.refreshSettingLabels();
+      this.callbacks.settingsChanged(this.settings);
+    });
+    const done = element("button", "settings-done", "DONE");
+    done.type = "button";
+    done.addEventListener("click", () => this.closeSettings());
+    actions.append(reset, done);
+    panel.append(actions);
+    this.settingsOverlay.append(panel);
+    this.settingsOverlay.addEventListener("click", (event) => {
+      if (event.target === this.settingsOverlay) this.closeSettings();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !this.settingsOverlay.classList.contains("hidden")) {
+        event.stopPropagation();
+        this.closeSettings();
+      }
+    });
+  }
+
+  private makeIconButton(icon: string, label: string, action: () => void): HTMLButtonElement {
+    const button = element("button", "icon-pill", icon);
+    button.type = "button";
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  private openSettings(): void {
+    this.settingsOverlay.classList.remove("hidden");
+  }
+
+  private closeSettings(): void {
+    this.settingsOverlay.classList.add("hidden");
+  }
+
+  private updateSettings(update: Partial<PlayerSettings>): void {
+    this.settings = { ...this.settings, ...update };
+    this.audio.setMasterVolume(this.settings.masterVolume / 100);
+    this.audio.setMuted(this.settings.muted);
+    this.refreshSettingLabels();
+    this.callbacks.settingsChanged({ ...this.settings });
+  }
+
+  private refreshSettingLabels(): void {
+    for (const [key, output] of this.settingsReadouts) {
+      const value = this.settings[key];
+      output.textContent = key === "lookSensitivity" || key === "adsSensitivity" || key === "fireDragSensitivity"
+        ? `${Number(value).toFixed(2)}×`
+        : key === "fov" ? `${value}°` : `${value}%`;
+    }
+    const sliders = this.settingsOverlay.querySelectorAll<HTMLInputElement>(".setting-slider");
+    const keys = ["lookSensitivity", "adsSensitivity", "fireDragSensitivity", "fov", "masterVolume"] as const;
+    sliders.forEach((slider, index) => { slider.value = String(this.settings[keys[index]!]); });
+    const selectors = this.settingsOverlay.querySelectorAll<HTMLSelectElement>(".setting-select");
+    selectors[0]!.value = this.settings.timeOfDay;
+    selectors[1]!.value = this.settings.crosshairColor;
+    const mutedLabel = this.settings.muted ? "SOUND OFF" : "SOUND ON";
+    const muteToggle = this.settingsOverlay.querySelector<HTMLButtonElement>(".setting-toggle");
+    if (muteToggle) muteToggle.textContent = mutedLabel;
+    const aimAssistToggle = this.settingsOverlay.querySelector<HTMLButtonElement>(".aim-assist-toggle");
+    if (aimAssistToggle) {
+      aimAssistToggle.textContent = this.settings.mobileAimAssist ? "ON" : "OFF";
+      aimAssistToggle.setAttribute("aria-pressed", String(this.settings.mobileAimAssist));
+    }
+    this.startMuteButton.textContent = this.settings.muted ? "♫̸" : "♫";
+    this.muteButton.textContent = mutedLabel;
+    if (this.touchMuteButton) this.touchMuteButton.textContent = mutedLabel;
+    this.startTimeButton.textContent = `☼ ${this.settings.timeOfDay.toUpperCase()}`;
+    this.startTimeButton.title = `Time of day: ${this.settings.timeOfDay}`;
+    document.documentElement.dataset.crosshair = this.settings.crosshairColor;
   }
 
   private renderScoreboard(players: PublicPlayer[]): void {
@@ -578,16 +845,6 @@ export class GameHud {
       const mute = utilityButton("SOUND ON", "touch-mute", () => this.toggleMute());
       this.touchMuteButton = mute;
       utility.append(scores, menu, mute);
-      const classPills = element("div", "mobile-class-pills");
-      CLASS_ORDER.forEach((classId, index) => {
-        const pill = element("button", "mobile-class-pill", String(index + 1));
-        pill.type = "button";
-        pill.title = `${index + 1}: ${WEAPONS[classId].className}`;
-        pill.addEventListener("click", () => this.callbacks.classSelect(index));
-        classPills.append(pill);
-      });
-      utility.append(classPills);
-
       const joystick = element("div", "touch-joystick");
       joystick.dataset.touchAction = "joystick";
       joystick.setAttribute("aria-label", "Movement joystick");
@@ -601,15 +858,13 @@ export class GameHud {
         button.setAttribute("aria-label", label);
         return button;
       };
+      const swap = makeActionButton("GUN", "swap", "touch-swap");
       const fire = makeActionButton("FIRE", "fire", "touch-fire");
       const jump = makeActionButton("JUMP", "jump", "touch-jump");
-      const slide = makeActionButton("SLIDE", "slide", "touch-slide");
-      const ads = makeActionButton("ADS", "ads", "touch-ads");
-      const reload = makeActionButton("RELOAD", "reload", "touch-reload");
-      this.touchAdsButton = ads;
-      root.append(lookZone, utility, joystick, fire, jump, slide, ads, reload);
+      this.touchSwapButton = swap;
+      root.append(lookZone, utility, joystick, swap, fire, jump);
       this.touchRoot = root;
-      this.touchElements = { root, joystick, knob, lookZone, fire };
+      this.touchElements = { root, joystick, knob, lookZone, fire, swap };
 
       const rotate = element("div", "rotate-overlay");
       rotate.append(
@@ -626,14 +881,10 @@ export class GameHud {
   };
 
   private toggleMute(): void {
-    const muted = this.audio.toggleMute();
-    const label = muted ? "SOUND OFF" : "SOUND ON";
-    this.muteButton.textContent = label;
-    if (this.touchMuteButton) this.touchMuteButton.textContent = label;
-  }
-
-  setAdsActive(active: boolean): void {
-    this.touchAdsButton?.classList.toggle("active", active);
+    this.settings = { ...this.settings, muted: !this.settings.muted };
+    this.audio.setMuted(this.settings.muted);
+    this.refreshSettingLabels();
+    this.callbacks.settingsChanged({ ...this.settings });
   }
 
   private createPrivateRoom(): void {

@@ -1,4 +1,6 @@
 import "./style.css";
+import { ARENA_BLOCKS } from "../shared/map";
+import { getAimDirection, playerBodyBoxes, rayAabb } from "../shared/physics";
 import { CROUCH_EYE_Y, FIXED_DT, STAND_EYE_Y, type ClassId, type KillEvent, type PublicPlayer, type ServerMessage } from "../shared/types";
 import { CLASS_ORDER, WEAPONS } from "../shared/weapons";
 import { GameAudio } from "./audio";
@@ -6,6 +8,7 @@ import { GameHud } from "./hud";
 import { InputController, isTouchDevice } from "./input";
 import { NetworkClient } from "./network";
 import { GameRenderer } from "./renderer";
+import { loadSettings, saveSettings } from "./settings";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("The application root element is missing.");
@@ -17,8 +20,13 @@ hudRoot.className = "hud-root";
 app.append(sceneContainer, hudRoot);
 
 const touchMode = isTouchDevice();
+let playerSettings = loadSettings();
 const audio = new GameAudio();
+audio.setMasterVolume(playerSettings.masterVolume / 100);
+audio.setMuted(playerSettings.muted);
 const renderer = new GameRenderer(sceneContainer, touchMode);
+renderer.setTimeOfDay(playerSettings.timeOfDay);
+renderer.setBaseFov(playerSettings.fov);
 let input: InputController;
 let localName = "Guest_0000";
 let previousFrame = 0;
@@ -27,8 +35,12 @@ let frameCount = 0;
 let fps = 0;
 let fpsWindowStart = performance.now();
 let nextAutomaticShot = 0;
+let nextKnifeAttack = 0;
 let nextFootstep = 0;
 let wasSliding = false;
+let wasOnGround = true;
+let wasReloading = false;
+let previousFallSpeed = 0;
 let localWasAlive = false;
 let latestPhase: "PLAYING" | "ENDED" = "PLAYING";
 let latestTimeLeft = 240_000;
@@ -57,14 +69,20 @@ const hud = new GameHud(hudRoot, audio, {
   pause: (paused) => {
     if (touchMode && paused) input.setMobileActive(false);
   },
-});
+  settingsChanged: (settings) => {
+    playerSettings = settings;
+    saveSettings(settings);
+    input.setSensitivity(settings.lookSensitivity, settings.adsSensitivity, settings.fireDragSensitivity);
+    renderer.setTimeOfDay(settings.timeOfDay);
+    renderer.setBaseFov(settings.fov);
+  },
+  swapWeapon: () => network.toggleWeapon(),
+}, playerSettings);
 
 input = new InputController(renderer.canvas, {
   shoot: () => attemptShot(),
   reload: () => {
-    input.setTouchAds(false);
     network.reload();
-    audio.reload();
   },
   classSelect: selectClass,
   scoreboard: (visible) => hud.showScoreboard(visible),
@@ -72,8 +90,13 @@ input = new InputController(renderer.canvas, {
   unlocked: () => hud.setPaused(true),
   locked: () => hud.setPaused(false),
   jump: () => audio.jump(),
-  adsChanged: (active) => hud.setAdsActive(active),
+  switchWeapon: () => network.toggleWeapon(),
 }, hud.touchControls);
+input.setSensitivity(
+  playerSettings.lookSensitivity,
+  playerSettings.adsSensitivity,
+  playerSettings.fireDragSensitivity,
+);
 
 renderer.canvas.addEventListener("click", () => {
   if (!touchMode && network.isConnected && !input.isLocked) input.requestPointerLock();
@@ -90,7 +113,7 @@ function handleServerMessage(message: ServerMessage): void {
       input.setAim(local.yaw, local.pitch);
       localWasAlive = local.alive;
     }
-    renderer.setPlayers(message.players, message.id);
+    renderer.setPlayers(message.players, message.id, message.serverTime);
     hud.setPaused(false);
     audio.matchStart();
     syncMobileInput();
@@ -100,34 +123,58 @@ function handleServerMessage(message: ServerMessage): void {
     const local = message.players.find((player) => player.id === network.id);
     if (local && !localWasAlive && local.alive) input.setAim(local.yaw, local.pitch);
     if (local) localWasAlive = local.alive;
-    renderer.setPlayers(message.players, network.id);
+    renderer.setPlayers(message.players, network.id, message.serverTime);
     syncMobileInput();
   } else if (message.type === "playerJoined") {
-    renderer.setPlayers([...network.players.filter((player) => player.id !== message.player.id), message.player], network.id);
+    renderer.setPlayers(
+      [...network.players.filter((player) => player.id !== message.player.id), message.player],
+      network.id,
+      network.estimatedServerTime,
+    );
   } else if (message.type === "playerLeft") {
-    renderer.setPlayers(network.players, network.id);
+    renderer.setPlayers(network.players, network.id, network.estimatedServerTime);
   } else if (message.type === "hit") {
-    hud.showHit(message.headshot);
-    audio.hit(message.headshot);
+    hud.showHit(message.headshot, message.blocked);
+    if (message.weaponSlot === "knife") audio.knifeImpact();
+    else audio.hit(message.headshot);
   } else if (message.type === "damage") {
     hud.showDamage(message.source);
     renderer.noteDamage(message.source);
+    if (message.weaponSlot === "knife") audio.knifeImpact();
     audio.damage();
   } else if (message.type === "shot") {
+    renderer.addShotEvent(
+      message.shooterId, message.origin, message.end, message.hit, message.wallHit,
+      message.classId, message.weaponSlot,
+    );
+    renderer.addHitFeedback(message.hitEntityId, message.remainingHp, message.hitPoint, message.blocked);
+    if (message.hitEntityId) {
+      hud.showFloatingDamage(
+        renderer.projectPoint(message.hitPoint),
+        message.damage,
+        message.headshot,
+        message.isKill,
+        message.blocked,
+      );
+    }
     if (message.shooterId !== network.id) {
       const local = localPlayer();
       const distance = local
         ? Math.hypot(local.position.x - message.origin.x, local.position.y - message.origin.y, local.position.z - message.origin.z)
         : 0;
-      renderer.addShotEvent(message.shooterId, message.origin, message.end, message.hit, message.wallHit);
-      audio.shot(message.classId, distance, true);
+      const pan = local && distance > 0
+        ? ((message.origin.x - local.position.x) * Math.cos(local.yaw)
+          - (message.origin.z - local.position.z) * Math.sin(local.yaw)) / distance
+        : 0;
+      if (message.weaponSlot === "knife") audio.knifeSlash(distance, true, pan);
+      else audio.shot(message.classId, distance, true, pan);
     }
   } else if (message.type === "error") {
     hud.showServerError(message.message);
   } else if (message.type === "kill") {
     const event: KillEvent = message.event;
     hud.addKill(event, localName);
-    if (event.killer === localName) audio.killConfirm(event.headshot);
+    if (event.killer === localName) audio.killConfirm(event.headshot, event.multiKill);
     if (event.victim === localName) audio.death();
   } else if (message.type === "matchEnd") {
     latestPhase = "ENDED";
@@ -158,26 +205,85 @@ function syncMobileInput(): void {
   input.setMobileActive(latestPhase === "PLAYING" && Boolean(local?.alive) && !hud.isPaused);
 }
 
+function aimSnapshot() {
+  let aim = input.snapshot();
+  const local = localPlayer();
+  if (!touchMode || !playerSettings.mobileAimAssist || !local?.alive || !network.isConnected) return aim;
+  const origin = {
+    ...local.position,
+    y: local.position.y + (local.crouching ? CROUCH_EYE_Y : STAND_EYE_Y),
+  };
+  const aimDirection = getAimDirection(aim.yaw, aim.pitch);
+  let closest: { yaw: number; pitch: number; error: number } | null = null;
+  for (const target of renderer.getRenderedPlayers(network.renderServerTime)) {
+    if (target.id === local.id || !target.alive || target.spawnShield) continue;
+    const boxes = playerBodyBoxes(target.position, target.crouching);
+    const points = [
+      {
+        x: (boxes.body.min.x + boxes.body.max.x) / 2,
+        y: boxes.body.min.y + (boxes.body.max.y - boxes.body.min.y) * 0.62,
+        z: (boxes.body.min.z + boxes.body.max.z) / 2,
+      },
+      {
+        x: (boxes.head.min.x + boxes.head.max.x) / 2,
+        y: (boxes.head.min.y + boxes.head.max.y) / 2,
+        z: (boxes.head.min.z + boxes.head.max.z) / 2,
+      },
+    ];
+    for (const point of points) {
+      const dx = point.x - origin.x;
+      const dy = point.y - origin.y;
+      const dz = point.z - origin.z;
+      const distance = Math.hypot(dx, dy, dz);
+      if (distance < 0.01 || distance > 30) continue;
+      const direction = { x: dx / distance, y: dy / distance, z: dz / distance };
+      const targetYaw = Math.atan2(-dx, -dz);
+      const targetPitch = Math.atan2(dy, Math.hypot(dx, dz));
+      const dot = aimDirection.x * direction.x + aimDirection.y * direction.y + aimDirection.z * direction.z;
+      const error = Math.acos(Math.max(-1, Math.min(1, dot)));
+      if (error > 0.055 || (closest && error >= closest.error)) continue;
+      const wallDistance = ARENA_BLOCKS.reduce((nearest, block) => {
+        const hitDistance = rayAabb(origin, direction, block, distance);
+        return hitDistance === null ? nearest : Math.min(nearest, hitDistance);
+      }, Number.POSITIVE_INFINITY);
+      if (wallDistance < distance - 0.04) continue;
+      closest = { yaw: targetYaw, pitch: targetPitch, error };
+    }
+  }
+  if (!closest) return aim;
+  const strength = 0.16 * (1 - closest.error / 0.055);
+  input.setAim(
+    aim.yaw + clampAngle(wrapAngle(closest.yaw - aim.yaw) * strength, 0.03),
+    aim.pitch + clampAngle((closest.pitch - aim.pitch) * strength, 0.03),
+  );
+  aim = input.snapshot();
+  return aim;
+}
+
 function attemptShot(): void {
   if (!network.isConnected) return;
-  const aim = input.snapshot();
+  const aim = aimSnapshot();
   const player = localPlayer();
   if (!player) return;
-  network.shoot(aim.yaw, aim.pitch);
+  if (network.weaponSlot === "knife") {
+    if (performance.now() < nextKnifeAttack) return;
+    nextKnifeAttack = performance.now() + 420;
+    network.shoot(aim.yaw, aim.pitch, aim.ads);
+    audio.knifeSlash();
+    renderer.noteKnifeAttack(network.id);
+    return;
+  }
+  if (player.reloading) return;
+  if (player.ammo <= 0) {
+    network.shoot(aim.yaw, aim.pitch, aim.ads);
+    return;
+  }
+  network.shoot(aim.yaw, aim.pitch, aim.ads);
   if (WEAPONS[player.classId].automatic) {
     nextAutomaticShot = performance.now() + WEAPONS[player.classId].fireIntervalMs;
   }
-  if (player.ammo <= 0 || player.reloading) return;
   audio.shot(player.classId);
   renderer.noteShot(player.classId);
-  const position = network.predictedPosition ?? player.position;
-  const eyeY = player.crouching ? CROUCH_EYE_Y : STAND_EYE_Y;
-  const direction = {
-    x: -Math.sin(aim.yaw) * Math.cos(aim.pitch),
-    y: Math.sin(aim.pitch),
-    z: -Math.cos(aim.yaw) * Math.cos(aim.pitch),
-  };
-  renderer.addTracer({ x: position.x, y: position.y + eyeY, z: position.z }, direction);
 }
 
 function frame(now: number): void {
@@ -186,23 +292,36 @@ function frame(now: number): void {
   accumulator += delta;
 
   while (accumulator >= FIXED_DT) {
-    const snapshot = input.snapshot();
+    const snapshot = aimSnapshot();
     network.sendInput(snapshot);
     const player = localPlayer();
-    if (input.isFiring && player && WEAPONS[player.classId].automatic && now >= nextAutomaticShot) {
-      attemptShot();
+    if (input.isFiring && player) {
+      if (network.weaponSlot === "knife" && now >= nextKnifeAttack) attemptShot();
+      else if (network.weaponSlot === "primary" && WEAPONS[player.classId].automatic && now >= nextAutomaticShot) {
+        attemptShot();
+      }
     }
     accumulator -= FIXED_DT;
   }
 
   const player = localPlayer();
   if (player) {
+    if (player.reloading && !wasReloading) audio.reload(WEAPONS[player.classId].reloadMs);
+    wasReloading = player.reloading;
     const speed = Math.hypot(player.velocity.x, player.velocity.z);
-    if (player.isSliding && !wasSliding) audio.slide();
+    if (player.isSliding && !wasSliding) audio.slide(speed);
     if (player.onGround && speed > 2.5 && now >= nextFootstep) {
       audio.footstep(player.isSliding);
       nextFootstep = now + (player.isSliding ? 280 : 410);
     }
+    if (!player.onGround && player.velocity.y < 0) {
+      previousFallSpeed = Math.max(previousFallSpeed, Math.abs(player.velocity.y));
+    }
+    if (player.onGround && !wasOnGround) {
+      audio.land(previousFallSpeed);
+      previousFallSpeed = 0;
+    }
+    wasOnGround = player.onGround;
     wasSliding = player.isSliding;
   }
 
@@ -212,17 +331,26 @@ function frame(now: number): void {
     frameCount = 0;
     fpsWindowStart = now;
   }
-  const aim = input.snapshot();
+  const aim = aimSnapshot();
   const mobileActive = hud.update(network.players, latestPhase, latestTimeLeft, fps, aim.ads);
   input.setMobileActive(mobileActive);
   renderer.update(
     now, delta, player, network.predictedPosition,
     aim.yaw, aim.pitch, aim.ads, input.isLocked,
+    network.renderServerTime,
   );
   requestAnimationFrame(frame);
 }
 
 requestAnimationFrame(frame);
+
+function wrapAngle(angle: number): number {
+  return ((angle + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+}
+
+function clampAngle(angle: number, limit: number): number {
+  return Math.max(-limit, Math.min(limit, angle));
+}
 
 window.addEventListener("beforeunload", () => {
   input.dispose();

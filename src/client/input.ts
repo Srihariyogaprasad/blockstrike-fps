@@ -16,27 +16,21 @@ export interface TouchControlElements {
   knob: HTMLElement;
   lookZone: HTMLElement;
   fire: HTMLElement;
+  swap: HTMLElement;
 }
 
 type TouchState =
-  | { type: "joystick"; centerX: number; centerY: number; radius: number }
+  | { type: "joystick"; centerX: number; centerY: number; radius: number; startedAt: number; moved: boolean }
   | { type: "look"; x: number; y: number }
   | { type: "fire"; lastX: number; lastY: number }
   | { type: "jump" }
-  | { type: "slide"; startedAt: number }
-  | { type: "ads" }
-  | { type: "reload" };
+  | { type: "swap" };
 
 export function isTouchDevice(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const noHover = window.matchMedia("(hover: none)").matches;
-  if (coarse && noHover) return true;
-  const noFinePointer = !window.matchMedia("(pointer: fine)").matches;
-  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
-    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const android = /Android/i.test(navigator.userAgent);
-  return noFinePointer && navigator.maxTouchPoints > 0 && (ios || android);
+  return coarse && noHover;
 }
 
 export class InputController {
@@ -52,14 +46,14 @@ export class InputController {
   private readonly touches = new Map<number, TouchState>();
   private fireTouchId: number | null = null;
   private readonly jumpTouches = new Set<number>();
-  private readonly slideTouches = new Set<number>();
-  private readonly adsTouches = new Set<number>();
   private readonly elements: TouchControlElements | null;
   private touchMoveF = 0;
   private touchMoveR = 0;
-  private mobileAds = false;
   private tapSlideUntil = 0;
-  private reloadTouchActive = false;
+  private lookSensitivity = 1;
+  private adsSensitivity = 0.6;
+  private fireDragSensitivity = 1;
+  private lastWheelSwapAt = -Infinity;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -72,7 +66,7 @@ export class InputController {
       unlocked: () => void;
       locked: () => void;
       jump: () => void;
-      adsChanged?: (active: boolean) => void;
+      switchWeapon: () => void;
     },
     touchElements: TouchControlElements | null = null,
   ) {
@@ -80,6 +74,7 @@ export class InputController {
     window.addEventListener("keydown", this.keyDown);
     window.addEventListener("keyup", this.keyUp);
     window.addEventListener("mousemove", this.mouseMove);
+    window.addEventListener("wheel", this.wheel, { passive: false });
     window.addEventListener("mousedown", this.mouseDown);
     window.addEventListener("mouseup", this.mouseUp);
     window.addEventListener("blur", this.reset);
@@ -118,6 +113,12 @@ export class InputController {
     this.pitch = clamp(pitch, -1.55, 1.55);
   }
 
+  setSensitivity(look: number, ads: number, fireDrag: number): void {
+    this.lookSensitivity = clamp(look, 0.2, 3);
+    this.adsSensitivity = clamp(ads, 0.2, 1.5);
+    this.fireDragSensitivity = clamp(fireDrag, 0.2, 3);
+  }
+
   snapshot(): InputSnapshot {
     if (this.touchMode) {
       const active = this.mobileActive;
@@ -125,8 +126,8 @@ export class InputController {
         moveF: active ? this.touchMoveF : 0,
         moveR: active ? this.touchMoveR : 0,
         jump: active && this.jumpTouches.size > 0,
-        crouch: active && (this.slideTouches.size > 0 || performance.now() < this.tapSlideUntil),
-        ads: active && this.mobileAds,
+        crouch: active && performance.now() < this.tapSlideUntil,
+        ads: false,
         yaw: this.yaw,
         pitch: this.pitch,
       };
@@ -175,16 +176,11 @@ export class InputController {
     }
   }
 
-  setTouchAds(active: boolean): void {
-    if (!this.touchMode || this.mobileAds === active) return;
-    this.mobileAds = active;
-    this.callbacks.adsChanged?.(active);
-  }
-
   dispose(): void {
     window.removeEventListener("keydown", this.keyDown);
     window.removeEventListener("keyup", this.keyUp);
     window.removeEventListener("mousemove", this.mouseMove);
+    window.removeEventListener("wheel", this.wheel);
     window.removeEventListener("mousedown", this.mouseDown);
     window.removeEventListener("mouseup", this.mouseUp);
     window.removeEventListener("blur", this.reset);
@@ -211,6 +207,12 @@ export class InputController {
 
   private keyDown = (event: KeyboardEvent): void => {
     if (this.isTypingTarget(event.target)) return;
+    if (event.code === "Escape") {
+      event.preventDefault();
+      if (this.locked) document.exitPointerLock();
+      else this.callbacks.unlocked();
+      return;
+    }
     if (!this.locked) return;
     if (event.code === "Space" || event.code === "Tab") event.preventDefault();
     if (event.code === "Tab") {
@@ -218,6 +220,11 @@ export class InputController {
       return;
     }
     if (event.repeat) return;
+    if (event.code === "KeyQ" || event.code === "KeyF") {
+      event.preventDefault();
+      this.callbacks.switchWeapon();
+      return;
+    }
     if (event.code === "Space") this.callbacks.jump();
     if (event.code === "KeyR") this.callbacks.reload();
     if (event.code === "Digit1") this.callbacks.classSelect(0);
@@ -233,8 +240,9 @@ export class InputController {
 
   private mouseMove = (event: MouseEvent): void => {
     if (!this.locked) return;
-    this.yaw = wrapYaw(this.yaw - event.movementX * 0.002);
-    this.pitch = clamp(this.pitch - event.movementY * 0.002, -1.55, 1.55);
+    const aimScale = this.lookSensitivity * (this.rightMouseDown ? this.adsSensitivity : 1);
+    this.yaw = wrapYaw(this.yaw - event.movementX * 0.002 * aimScale);
+    this.pitch = clamp(this.pitch - event.movementY * 0.002 * aimScale, -1.55, 1.55);
   };
 
   private mouseDown = (event: MouseEvent): void => {
@@ -251,6 +259,14 @@ export class InputController {
   private mouseUp = (event: MouseEvent): void => {
     if (event.button === 0) this.leftMouseDown = false;
     if (event.button === 2) this.rightMouseDown = false;
+  };
+
+  private wheel = (event: WheelEvent): void => {
+    if (this.touchMode || !this.locked) return;
+    event.preventDefault();
+    if (event.deltaY === 0 || performance.now() - this.lastWheelSwapAt < 180) return;
+    this.lastWheelSwapAt = performance.now();
+    this.callbacks.switchWeapon();
   };
 
   private touchStart = (event: TouchEvent): void => {
@@ -271,6 +287,8 @@ export class InputController {
           centerX: rect.left + rect.width / 2,
           centerY: rect.top + rect.height / 2,
           radius: rect.width * 0.36,
+          startedAt: performance.now(),
+          moved: false,
         });
       } else if (action === "look") {
         this.touches.set(touch.identifier, { type: "look", x: touch.clientX, y: touch.clientY });
@@ -287,20 +305,9 @@ export class InputController {
         this.touches.set(touch.identifier, { type: "jump" });
         this.jumpTouches.add(touch.identifier);
         this.callbacks.jump();
-      } else if (action === "slide") {
-        this.touches.set(touch.identifier, { type: "slide", startedAt: performance.now() });
-        this.slideTouches.add(touch.identifier);
-      } else if (action === "ads") {
-        this.touches.set(touch.identifier, { type: "ads" });
-        const alreadyHeld = this.adsTouches.size > 0;
-        this.adsTouches.add(touch.identifier);
-        if (!alreadyHeld) this.setTouchAds(!this.mobileAds);
-      } else if (action === "reload") {
-        this.touches.set(touch.identifier, { type: "reload" });
-        if (!this.reloadTouchActive) {
-          this.reloadTouchActive = true;
-          this.callbacks.reload();
-        }
+      } else if (action === "swap") {
+        this.touches.set(touch.identifier, { type: "swap" });
+        this.callbacks.switchWeapon();
       }
     }
   };
@@ -315,6 +322,7 @@ export class InputController {
         const dx = touch.clientX - state.centerX;
         const dy = touch.clientY - state.centerY;
         const distance = Math.hypot(dx, dy);
+        if (distance > 10) state.moved = true;
         const scale = distance > state.radius ? state.radius / distance : 1;
         const knobX = dx * scale;
         const knobY = dy * scale;
@@ -332,13 +340,15 @@ export class InputController {
         const dy = touch.clientY - state.y;
         state.x = touch.clientX;
         state.y = touch.clientY;
-        this.yaw = wrapYaw(this.yaw - dx * 0.004);
-        this.pitch = clamp(this.pitch - dy * 0.004, -1.55, 1.55);
+        const aimScale = this.lookSensitivity;
+        this.yaw = wrapYaw(this.yaw - dx * 0.004 * aimScale);
+        this.pitch = clamp(this.pitch - dy * 0.004 * aimScale, -1.55, 1.55);
       } else if (state.type === "fire" && touch.identifier === this.fireTouchId) {
         const dx = touch.clientX - state.lastX;
         const dy = touch.clientY - state.lastY;
-        this.yaw = wrapYaw(this.yaw - dx * 0.004);
-        this.pitch = clamp(this.pitch - dy * 0.004, -1.55, 1.55);
+        const aimScale = this.lookSensitivity * this.fireDragSensitivity;
+        this.yaw = wrapYaw(this.yaw - dx * 0.004 * aimScale);
+        this.pitch = clamp(this.pitch - dy * 0.004 * aimScale, -1.55, 1.55);
         state.lastX = touch.clientX;
         state.lastY = touch.clientY;
       }
@@ -384,18 +394,13 @@ export class InputController {
     this.touches.delete(identifier);
     if (identifier === this.fireTouchId) this.fireTouchId = null;
     this.jumpTouches.delete(identifier);
-    this.slideTouches.delete(identifier);
-    this.adsTouches.delete(identifier);
     if (state.type === "joystick") {
       this.touchMoveF = 0;
       this.touchMoveR = 0;
       if (this.elements) this.elements.knob.style.transform = "translate(-50%, -50%)";
-    }
-    if (state.type === "slide" && performance.now() - state.startedAt < 180) {
-      this.tapSlideUntil = performance.now() + 460;
-    }
-    if (state.type === "reload") {
-      this.reloadTouchActive = [...this.touches.values()].some((touch) => touch.type === "reload");
+      if (!state.moved && performance.now() - state.startedAt < 180) {
+        this.tapSlideUntil = performance.now() + 460;
+      }
     }
   }
 
@@ -403,14 +408,10 @@ export class InputController {
     this.touches.clear();
     this.fireTouchId = null;
     this.jumpTouches.clear();
-    this.slideTouches.clear();
-    this.adsTouches.clear();
     this.touchMoveF = 0;
     this.touchMoveR = 0;
     this.tapSlideUntil = 0;
-    this.reloadTouchActive = false;
     if (this.elements) this.elements.knob.style.transform = "translate(-50%, -50%)";
-    this.setTouchAds(false);
   }
 
   private reset = (): void => {
