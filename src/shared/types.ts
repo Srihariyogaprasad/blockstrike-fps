@@ -13,6 +13,33 @@ export const MAX_HORIZONTAL_SPEED = 18.5;
 export const STEP_HEIGHT = 0.5;
 export const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,6}$/;
 
+// --- Combat balance constants (PART 1) ---
+// Bot tuning: bots are strictly weaker than humans.
+export const BOT_MAX_HP = 60;
+export const BOT_SPEED_MULTIPLIER = 0.68;
+// Bot hitbox forgiveness (only for target.isBot === true).
+export const BOT_BODY_EXTRA_XZ = 0.20;
+export const BOT_BODY_EXTRA_Y = 0.10;
+export const BOT_HEAD_EXTRA = 0.16;
+// Human-vs-human fair competitive hitboxes (identical for both humans).
+export const HUMAN_BODY_EXTRA_XZ = 0.08;
+export const HUMAN_BODY_EXTRA_Y = 0.05;
+export const HUMAN_HEAD_EXTRA_XZ = 0.06;
+export const HUMAN_HEAD_EXTRA_Y = 0.04;
+// Bot threat behaviour timing.
+export const BOT_REACTION_MIN_MS = 450;
+export const BOT_REACTION_MAX_MS = 650;
+export const BOT_SPREAD_MIN_RAD = 0.065;
+export const BOT_SPREAD_MAX_RAD = 0.095;
+export const BOT_BURST_MIN = 2;
+export const BOT_BURST_MAX = 3;
+export const BOT_COVER_MIN_MS = 1_500;
+export const BOT_COVER_MAX_MS = 2_500;
+// Bot damage multiplier vs humans (capped per shot).
+export const BOT_DAMAGE_MULTIPLIER = 0.55;
+export const BOT_MAX_DAMAGE_PER_SHOT = 28;
+// Knives: reach 3.0 units, +20% speed (handled via KNIFE speed boost in physics).
+
 export type Vec3 = { x: number; y: number; z: number };
 export type AABB = { min: Vec3; max: Vec3; material: "floor" | "wall" | "cover" | "crate" | "platform" };
 export type MatchPhase = "PLAYING" | "ENDED";
@@ -104,6 +131,9 @@ export interface PlayerState {
   botStrafeUntil: number;
   botNextJumpAt: number;
   botFireAt: number;
+  botBurstLeft: number;
+  botCoverUntil: number;
+  botPeekPauseUntil: number;
   lastKiller: string;
   lastWeapon: string;
   ads: boolean;
@@ -186,9 +216,10 @@ export type ServerMessage =
   | { type: "error"; message: string };
 
 export const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
+  Number.isNaN(value) ? min : Math.min(max, Math.max(min, value));
 
 export function wrapYaw(yaw: number): number {
+  if (!Number.isFinite(yaw)) return 0;
   const wrapped = ((yaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
   return wrapped;
 }

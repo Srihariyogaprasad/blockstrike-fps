@@ -24,9 +24,36 @@ let playerSettings = loadSettings();
 const audio = new GameAudio();
 audio.setMasterVolume(playerSettings.masterVolume / 100);
 audio.setMuted(playerSettings.muted);
-const renderer = new GameRenderer(sceneContainer, touchMode);
-renderer.setTimeOfDay(playerSettings.timeOfDay);
-renderer.setBaseFov(playerSettings.fov);
+let renderer: GameRenderer;
+try {
+  renderer = new GameRenderer(sceneContainer, touchMode);
+  renderer.setTimeOfDay(playerSettings.timeOfDay);
+  renderer.setBaseFov(playerSettings.fov);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[BLOCKSTRIKE renderer] 3D arena initialization failed: ${message}. The UI remains usable, but the arena will not render.`);
+  const canvas = document.createElement("canvas");
+  canvas.className = "game-canvas";
+  canvas.width = Math.max(1, sceneContainer.clientWidth);
+  canvas.height = Math.max(1, sceneContainer.clientHeight);
+  sceneContainer.append(canvas);
+  const noop = (): void => undefined;
+  renderer = {
+    canvas,
+    setTimeOfDay: noop,
+    setBaseFov: noop,
+    setPlayers: noop,
+    update: noop,
+    dispose: noop,
+    getRenderedPlayers: (): PublicPlayer[] => [],
+    projectPoint: (): { x: number; y: number } | null => null,
+    noteDamage: noop,
+    noteShot: noop,
+    noteKnifeAttack: noop,
+    addShotEvent: noop,
+    addHitFeedback: noop,
+  } as unknown as GameRenderer;
+}
 let input: InputController;
 let localName = "Guest_0000";
 let previousFrame = 0;
@@ -286,7 +313,23 @@ function attemptShot(): void {
   renderer.noteShot(player.classId);
 }
 
+let lastFrameErrorAt = -Infinity;
+
 function frame(now: number): void {
+  const safeNow = Number.isFinite(now) ? now : performance.now();
+  try {
+    updateFrame(safeNow);
+  } catch (error) {
+    if (safeNow - lastFrameErrorAt >= 5_000) {
+      lastFrameErrorAt = safeNow;
+      console.error("BLOCKSTRIKE recovered from a client frame error.", error);
+      hud.showServerError("A game update was interrupted. The arena is recovering.");
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function updateFrame(now: number): void {
   const delta = previousFrame ? Math.min((now - previousFrame) / 1_000, 0.05) : 0;
   previousFrame = now;
   accumulator += delta;
@@ -339,7 +382,6 @@ function frame(now: number): void {
     aim.yaw, aim.pitch, aim.ads, input.isLocked,
     network.renderServerTime,
   );
-  requestAnimationFrame(frame);
 }
 
 requestAnimationFrame(frame);

@@ -8,6 +8,7 @@ export class GameAudio {
   private muted = false;
   private masterVolume = 0.75;
   private shotPan = 0;
+  private unavailable = false;
 
   get isMuted(): boolean {
     return this.muted;
@@ -23,7 +24,7 @@ export class GameAudio {
   }
 
   setMasterVolume(volume: number): void {
-    this.masterVolume = Math.min(1, Math.max(0, volume));
+    this.masterVolume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.75;
     this.updateMasterGain();
   }
 
@@ -159,33 +160,75 @@ export class GameAudio {
   }
 
   private updateMasterGain(): void {
-    if (this.master && this.context) {
+    if (!this.master || !this.context) return;
+    try {
       this.master.gain.setTargetAtTime(
         this.muted ? 0 : this.masterVolume,
         this.context.currentTime,
         0.035,
       );
+    } catch (error) {
+      this.disableContext(error);
     }
   }
 
   private ensureContext(): void {
-    if (typeof window === "undefined" || this.context) return;
+    if (typeof window === "undefined" || this.context || this.unavailable) return;
     const AudioContextConstructor = window.AudioContext;
-    if (!AudioContextConstructor) return;
-    this.context = new AudioContextConstructor();
-    this.master = this.context.createGain();
-    this.master.gain.value = this.muted ? 0 : this.masterVolume;
-    this.master.connect(this.context.destination);
-    for (const pan of [-0.85, 0, 0.85]) {
-      const bus = this.context.createStereoPanner();
-      bus.pan.value = pan;
-      bus.connect(this.master);
-      this.panBuses.set(pan, bus);
+    if (!AudioContextConstructor) {
+      this.unavailable = true;
+      console.warn("Web Audio is unavailable; BLOCKSTRIKE will continue without sound.");
+      return;
     }
-    const sampleCount = this.context.sampleRate;
-    this.noiseBuffer = this.context.createBuffer(1, sampleCount, this.context.sampleRate);
-    const channel = this.noiseBuffer.getChannelData(0);
-    for (let index = 0; index < sampleCount; index++) channel[index] = Math.random() * 2 - 1;
+    let context: AudioContext | null = null;
+    try {
+      context = new AudioContextConstructor();
+      const master = context.createGain();
+      master.gain.value = this.muted ? 0 : this.masterVolume;
+      master.connect(context.destination);
+      const panBuses = new Map<number, StereoPannerNode>();
+      if (typeof context.createStereoPanner === "function") {
+        for (const pan of [-0.85, 0, 0.85]) {
+          const bus = context.createStereoPanner();
+          bus.pan.value = pan;
+          bus.connect(master);
+          panBuses.set(pan, bus);
+        }
+      }
+      const sampleCount = context.sampleRate;
+      const noiseBuffer = context.createBuffer(1, sampleCount, context.sampleRate);
+      const channel = noiseBuffer.getChannelData(0);
+      for (let index = 0; index < sampleCount; index++) channel[index] = Math.random() * 2 - 1;
+      this.context = context;
+      this.master = master;
+      this.panBuses.clear();
+      for (const [pan, bus] of panBuses) this.panBuses.set(pan, bus);
+      this.noiseBuffer = noiseBuffer;
+    } catch (error) {
+      this.unavailable = true;
+      console.warn("Web Audio could not be initialized; BLOCKSTRIKE will continue without sound.", error);
+      if (context && context.state !== "closed") {
+        void context.close().catch((closeError: unknown) => {
+          console.warn("Partially initialized Web Audio context could not be closed.", closeError);
+        });
+      }
+    }
+  }
+
+  private disableContext(error: unknown): void {
+    if (this.unavailable) return;
+    this.unavailable = true;
+    console.warn("Web Audio playback failed; BLOCKSTRIKE will continue without sound.", error);
+    const context = this.context;
+    this.context = null;
+    this.master = null;
+    this.noiseBuffer = null;
+    this.panBuses.clear();
+    if (context && context.state !== "closed") {
+      void context.close().catch((closeError: unknown) => {
+        console.warn("Failed Web Audio context could not be closed.", closeError);
+      });
+    }
   }
 
   private tone(
@@ -197,35 +240,43 @@ export class GameAudio {
     delay = 0,
   ): void {
     if (!this.context || !this.master) return;
-    const start = this.context.currentTime + delay;
-    const oscillator = this.context.createOscillator();
-    const gain = this.context.createGain();
-    oscillator.type = waveform;
-    oscillator.frequency.setValueAtTime(frequency, start);
-    oscillator.frequency.exponentialRampToValueAtTime(Math.max(1, endFrequency), start + duration);
-    gain.gain.setValueAtTime(volume, start);
-    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
-    oscillator.connect(gain);
-    this.connectOutput(gain);
-    oscillator.start(start);
-    oscillator.stop(start + duration + 0.01);
+    try {
+      const start = this.context.currentTime + delay;
+      const oscillator = this.context.createOscillator();
+      const gain = this.context.createGain();
+      oscillator.type = waveform;
+      oscillator.frequency.setValueAtTime(frequency, start);
+      oscillator.frequency.exponentialRampToValueAtTime(Math.max(1, endFrequency), start + duration);
+      gain.gain.setValueAtTime(volume, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+      oscillator.connect(gain);
+      this.connectOutput(gain);
+      oscillator.start(start);
+      oscillator.stop(start + duration + 0.01);
+    } catch (error) {
+      this.disableContext(error);
+    }
   }
 
   private noise(duration: number, volume: number, delay = 0, cutoff = 3_200): void {
     if (!this.context || !this.master || !this.noiseBuffer) return;
-    const start = this.context.currentTime + delay;
-    const source = this.context.createBufferSource();
-    const filter = this.context.createBiquadFilter();
-    const gain = this.context.createGain();
-    source.buffer = this.noiseBuffer;
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(cutoff, start);
-    gain.gain.setValueAtTime(volume, start);
-    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
-    source.connect(filter);
-    filter.connect(gain);
-    this.connectOutput(gain);
-    source.start(start, Math.random() * 0.7, duration);
+    try {
+      const start = this.context.currentTime + delay;
+      const source = this.context.createBufferSource();
+      const filter = this.context.createBiquadFilter();
+      const gain = this.context.createGain();
+      source.buffer = this.noiseBuffer;
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(cutoff, start);
+      gain.gain.setValueAtTime(volume, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+      source.connect(filter);
+      filter.connect(gain);
+      this.connectOutput(gain);
+      source.start(start, Math.random() * 0.7, duration);
+    } catch (error) {
+      this.disableContext(error);
+    }
   }
 
   private connectOutput(node: AudioNode): void {

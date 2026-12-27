@@ -1,27 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { ARENA_BLOCKS, BOT_WAYPOINTS, KILL_PLANE_Y, SPAWN_POINTS } from "../shared/map";
 import {
+  BOT_BURST_MAX, BOT_BURST_MIN, BOT_BODY_EXTRA_XZ, BOT_BODY_EXTRA_Y, BOT_COVER_MAX_MS,
+  BOT_COVER_MIN_MS, BOT_HEAD_EXTRA, BOT_MAX_HP, BOT_MAX_DAMAGE_PER_SHOT, BOT_DAMAGE_MULTIPLIER,
+  BOT_REACTION_MAX_MS, BOT_REACTION_MIN_MS, BOT_SPREAD_MAX_RAD, BOT_SPREAD_MIN_RAD, BOT_SPEED_MULTIPLIER,
   clamp, CROUCH_EYE_Y, FIXED_DT, MAX_PLAYERS, STAND_EYE_Y,
   type ClassId, type ClientMessage, type HistoryFrame, type InputPacket, type KillEvent,
   type MatchPhase, type PhysicsState, type PlayerState, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot,
   wrapYaw,
 } from "../shared/types";
 import { getAimDirection, playerBodyBoxes, playerShotBoxes, rayAabb, stepPlayerPhysics } from "../shared/physics";
-import { WEAPONS } from "../shared/weapons";
-import type WebSocket from "ws";
+import { KNIFE_REACH, WEAPONS } from "../shared/weapons";
+import WebSocket from "ws";
 
 const MATCH_MS = 240_000;
 const END_SCREEN_MS = 10_000;
 const SPAWN_SHIELD_MS = 1_500;
 const RESPAWN_MS = 3_000;
-const RESPAWN_TICK_MS = 1_000 / 60;
 const HISTORY_MS = 300;
+const MAX_HISTORY_FRAMES = 18;
 const MAX_REWIND_MS = 220;
 const BLOOM_RESET_MS = 180;
 const MAX_SHOT_DISTANCE = 80;
 const WEAPON_SWITCH_MS = 180;
 const KNIFE_COOLDOWN_MS = 420;
-const KNIFE_REACH = 2.8;
 
 type RoomClient = { socket: WebSocket; player: PlayerState };
 
@@ -39,7 +41,7 @@ function emptyPhysics(position: Vec3): PhysicsState {
 }
 
 function publicPlayer(player: PlayerState, now: number): PublicPlayer {
-  const weapon = WEAPONS[player.classId];
+  const weapon = WEAPONS[player.classId] ?? WEAPONS.triggerman;
   return {
     id: player.id,
     name: player.name,
@@ -78,7 +80,7 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
   const weapon = WEAPONS[classId];
   return {
     id, name, classId, queuedClassId: null, physics: emptyPhysics({ x: 0, y: 0, z: 0 }),
-    yaw: 0, pitch: 0, health: weapon.maxHealth, maxHealth: weapon.maxHealth,
+    yaw: 0, pitch: 0, health: bot ? BOT_MAX_HP : weapon.maxHealth, maxHealth: bot ? BOT_MAX_HP : weapon.maxHealth,
     score: 0, kills: 0, deaths: 0, headshots: 0, streak: 0,
     ammo: weapon.magazine, reloadingUntil: 0, respawnAt: 0,
     weaponSlot: "primary", lastWeaponSwitchAt: -Infinity, lastKnifeAt: -Infinity, lastShotAt: -Infinity,
@@ -88,6 +90,7 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
     lastKillAt: -Infinity, multiKills: 0, bot, botTarget: 0,
     botTargetId: null, botReactionUntil: 0, botLastKnownPosition: null, botLostAt: 0,
     botStrafeDirection: 1, botStrafeUntil: 0, botNextJumpAt: 0, botFireAt: 0,
+    botBurstLeft: 0, botCoverUntil: 0, botPeekPauseUntil: 0,
     lastKiller: "", lastWeapon: "", ads: false,
   };
 }
@@ -105,11 +108,12 @@ export class GameRoom {
   private readonly pendingPings = new Map<string, Map<number, number>>();
   private disposed = false;
   private waitingTimeLeft: number | null = null;
+  private consecutiveTickErrors = 0;
 
   constructor(private readonly onEmpty: (room: GameRoom) => void, roomCode: string | null = null) {
     this.roomCode = roomCode;
     this.isPrivate = roomCode !== null;
-    this.tickHandle = setInterval(() => this.tick(), 1000 / 60);
+    this.tickHandle = setInterval(() => this.runTick(), 1000 / 60);
   }
 
   get humanCount(): number {
@@ -170,7 +174,7 @@ export class GameRoom {
     const now = Date.now();
     switch (message.type) {
       case "input":
-        if (player.inputs.length === 8) player.inputs.shift();
+        if (player.inputs.length >= 8) player.inputs.shift();
         player.inputs.push(message);
         break;
       case "shoot":
@@ -186,7 +190,10 @@ export class GameRoom {
         player.queuedClassId = message.classId;
         break;
       case "ping":
-        this.send(this.clients.get(playerId)!.socket, { type: "pong", t: message.t, serverTime: now });
+        {
+          const socket = this.clients.get(playerId)?.socket;
+          if (socket) this.send(socket, { type: "pong", t: message.t, serverTime: now });
+        }
         break;
       case "pong":
         this.acceptPong(player, message.id, now);
@@ -203,6 +210,10 @@ export class GameRoom {
       client.player.inputs.length = 0;
       client.player.heldInput = null;
       this.pendingPings.delete(id);
+      if (this.disposed) {
+        if (this.clients.size === 0) this.onEmpty(this);
+        return;
+      }
       for (const bot of this.bots) {
         if (bot.botTargetId === id) {
           bot.botTargetId = null;
@@ -256,10 +267,11 @@ export class GameRoom {
   }
 
   private spawn(player: PlayerState, now: number): void {
-    if (player.queuedClassId) {
+    if (player.queuedClassId && isClassId(player.queuedClassId)) {
       player.classId = player.queuedClassId;
-      player.queuedClassId = null;
     }
+    player.queuedClassId = null;
+    if (!isClassId(player.classId)) player.classId = "triggerman";
     const enemies = this.getAllPlayers().filter((other) => other !== player && other.alive);
     const candidates = SPAWN_POINTS.map((point) => {
       const nearest = enemies.reduce((distance, enemy) => Math.min(distance, Math.hypot(
@@ -280,8 +292,8 @@ export class GameRoom {
     player.yaw = Math.atan2(selected.x, selected.z);
     player.pitch = 0;
     const weapon = WEAPONS[player.classId];
-    player.health = weapon.maxHealth;
-    player.maxHealth = weapon.maxHealth;
+    player.health = player.bot ? BOT_MAX_HP : weapon.maxHealth;
+    player.maxHealth = player.bot ? BOT_MAX_HP : weapon.maxHealth;
     player.ammo = weapon.magazine;
     player.reloadingUntil = 0;
     player.respawnAt = 0;
@@ -303,6 +315,9 @@ export class GameRoom {
     player.botFireAt = 0;
     player.botLastKnownPosition = null;
     player.botLostAt = 0;
+    player.botBurstLeft = 0;
+    player.botCoverUntil = 0;
+    player.botPeekPauseUntil = 0;
   }
 
   private beginReload(player: PlayerState, now: number): void {
@@ -329,11 +344,13 @@ export class GameRoom {
     ads: boolean,
     now: number,
   ): void {
-    if (this.phase !== "PLAYING" || !player.alive) return;
+    if (this.phase !== "PLAYING" || !player.alive
+      || ![rawYaw, rawPitch, renderServerTime, now].every(Number.isFinite)) return;
     player.yaw = wrapYaw(rawYaw);
     player.pitch = clamp(rawPitch, -1.55, 1.55);
     player.ads = ads;
-    const magazine = WEAPONS[player.classId].magazine;
+    const weapon = WEAPONS[player.classId] ?? WEAPONS.triggerman;
+    const magazine = weapon.magazine;
     player.ammo = clamp(Number.isFinite(player.ammo) ? player.ammo : 0, 0, magazine);
     if (!Number.isFinite(player.reloadingUntil)) {
       player.ammo = magazine;
@@ -347,12 +364,11 @@ export class GameRoom {
       this.knifeAttack(player, player.yaw, player.pitch, now);
       return;
     }
-    const weapon = WEAPONS[player.classId];
     if (player.ammo <= 0) {
       this.beginReload(player, now);
       return;
     }
-    if (Number.isFinite(player.lastShotAt) && now - player.lastShotAt < weapon.fireIntervalMs * 0.88) return;
+    if (Number.isFinite(player.lastShotAt) && now - player.lastShotAt < weapon.fireIntervalMs * 0.85) return;
 
     const timeSinceLastShot = now - player.lastShotAt;
     player.lastShotAt = now;
@@ -395,17 +411,23 @@ export class GameRoom {
     let targetDistance = Math.min(wallDist, MAX_SHOT_DISTANCE);
     let headshot = false;
     let targetProtectedAtRenderTime = false;
-    const rewindTime = clamp(
-      Number.isFinite(renderServerTime) ? renderServerTime : now,
-      now - MAX_REWIND_MS,
-      now,
-    );
+    // Full server-side rewind: what you see on screen is what you hit.
+    const rewindMs = clamp(now - renderServerTime, 0, MAX_REWIND_MS);
+    const rewindTime = now - rewindMs;
 
     for (const other of this.getAllPlayers()) {
       if (other === player || !other.alive) continue;
       const frame = this.positionAt(other, rewindTime);
       if (!frame || !frame.alive) continue;
-      const boxes = playerShotBoxes(frame.position, frame.crouching);
+      // Wall ray-vs-AABB check happened first (wallDist above) so shots never pass through walls.
+      // Bot targets get generous forgiveness (+0.20 X/Z, +0.10 Y body; +0.16 head).
+      // Human targets get the identical, symmetrical fair padding (+0.08 X/Z body, +0.06 head).
+      const boxes = other.bot
+        ? playerShotBoxes(frame.position, frame.crouching, {
+          bodyHorizontal: BOT_BODY_EXTRA_XZ, bodyVertical: BOT_BODY_EXTRA_Y,
+          headHorizontal: BOT_HEAD_EXTRA, headVertical: BOT_HEAD_EXTRA,
+        })
+        : playerShotBoxes(frame.position, frame.crouching);
       const headDist = rayAabb(origin, direction, boxes.head, MAX_SHOT_DISTANCE);
       const bodyDist = rayAabb(origin, direction, boxes.body, MAX_SHOT_DISTANCE);
       const hitHead = headDist !== null && (bodyDist === null || headDist <= bodyDist);
@@ -445,6 +467,7 @@ export class GameRoom {
 
   private knifeAttack(player: PlayerState, rawYaw: number, rawPitch: number, now: number): void {
     if (this.phase !== "PLAYING" || !player.alive || player.reloadingUntil > now
+      || ![rawYaw, rawPitch, now].every(Number.isFinite)
       || (Number.isFinite(player.lastKnifeAt) && now - player.lastKnifeAt < KNIFE_COOLDOWN_MS)) return;
     player.lastKnifeAt = now;
     player.spawnedAt = Math.min(player.spawnedAt, now - SPAWN_SHIELD_MS);
@@ -500,6 +523,8 @@ export class GameRoom {
     origin: Vec3, hitPoint: Vec3, now: number, weaponSlot: WeaponSlot, protectedAtShot = false,
   ): { damage: number; blocked: "shield" | null; isKill: boolean; remainingHp: number } | null {
     if (!target.alive || this.phase !== "PLAYING") return null;
+    const targetMaxHealth = target.bot ? BOT_MAX_HP : (WEAPONS[target.classId] ?? WEAPONS.triggerman).maxHealth;
+    target.maxHealth = targetMaxHealth;
     if (protectedAtShot || now - target.spawnedAt < SPAWN_SHIELD_MS) {
       const shooterSocket = this.clients.get(shooter.id)?.socket;
       if (shooterSocket) this.send(shooterSocket, {
@@ -507,8 +532,14 @@ export class GameRoom {
       });
       return { damage: 0, blocked: "shield", isKill: false, remainingHp: target.health };
     }
-    const health = Number.isFinite(target.health) ? clamp(target.health, 0, target.maxHealth) : target.maxHealth;
-    const appliedDamage = Math.max(0, Number.isFinite(damage) ? damage : 0);
+    const health = Number.isFinite(target.health) ? clamp(target.health, 0, targetMaxHealth) : targetMaxHealth;
+    // Bots deal 0.55x damage against humans, capped at 28 max damage per shot — they can still
+    // kill you if you stand in the open, but they never unfairly delete you instantaneously.
+    let appliedDamage = Math.max(0, Number.isFinite(damage) ? damage : 0);
+    if (shooter.bot && !target.bot) {
+      appliedDamage = Math.min(Math.max(0, Number.isFinite(damage) ? damage * BOT_DAMAGE_MULTIPLIER : 0),
+        BOT_MAX_DAMAGE_PER_SHOT);
+    }
     target.health = Math.max(0, health - appliedDamage);
     target.lastDamageAt = now;
     const shooterSocket = this.clients.get(shooter.id)?.socket;
@@ -581,7 +612,7 @@ export class GameRoom {
     victim.alive = false;
     victim.respawnAt = now + RESPAWN_MS;
     victim.deadUntil = victim.respawnAt;
-    const weapon = WEAPONS[killer.classId];
+    const weapon = WEAPONS[killer.classId] ?? WEAPONS.triggerman;
     const multiKills = Number.isFinite(killer.multiKills) ? Math.max(0, killer.multiKills) : 0;
     const multiKill = Number.isFinite(killer.lastKillAt) && now - killer.lastKillAt <= 5_000
       ? multiKills + 1 : 1;
@@ -610,11 +641,62 @@ export class GameRoom {
     this.broadcast({ type: "kill", event });
   }
 
+  private runTick(): void {
+    if (this.disposed) return;
+    try {
+      this.tick();
+      this.consecutiveTickErrors = 0;
+    } catch (error) {
+      this.consecutiveTickErrors++;
+      console.error(`BLOCKSTRIKE room ${this.id} tick failed (${this.consecutiveTickErrors}/3):`, error);
+      if (this.consecutiveTickErrors >= 3) {
+        this.failRoom();
+        return;
+      }
+      try {
+        const now = Date.now();
+        for (const player of this.getAllPlayers()) {
+          if (!isClassId(player.classId)) player.classId = "triggerman";
+          if (!player.physics?.position || !player.physics?.velocity) {
+            player.physics = emptyPhysics(SPAWN_POINTS[0]!);
+          }
+          player.botTarget = Number.isSafeInteger(player.botTarget)
+            ? ((player.botTarget % BOT_WAYPOINTS.length) + BOT_WAYPOINTS.length) % BOT_WAYPOINTS.length : 0;
+          if (!isWeaponSlot(player.weaponSlot)) player.weaponSlot = "primary";
+        }
+        if (this.isWaitingForPlayers) this.enterWaitingState(now);
+        else this.resetMatch(now);
+      } catch (recoveryError) {
+        console.error(`BLOCKSTRIKE room ${this.id} recovery failed:`, recoveryError);
+        this.failRoom();
+      }
+    }
+  }
+
+  private failRoom(): void {
+    this.dispose();
+    this.onEmpty(this);
+    for (const { socket } of this.clients.values()) {
+      try {
+        socket.close(1011, "Match state could not be recovered");
+      } catch (error) {
+        console.warn("Could not close a failed match connection cleanly.", error);
+        socket.terminate();
+      }
+    }
+  }
+
   private tick(): void {
     if (this.disposed) return;
     const now = Date.now();
     this.syncBots();
+    if (this.waitingTimeLeft !== null && !Number.isFinite(this.waitingTimeLeft)) {
+      this.waitingTimeLeft = MATCH_MS;
+    }
+    if (this.waitingTimeLeft !== null) this.waitingTimeLeft = clamp(this.waitingTimeLeft, 0, MATCH_MS);
     if (!Number.isFinite(this.phaseEndsAt)) {
+      this.phaseEndsAt = now + (this.phase === "ENDED" ? END_SCREEN_MS : MATCH_MS);
+    } else if (this.phaseEndsAt > now + (this.phase === "ENDED" ? END_SCREEN_MS : MATCH_MS)) {
       this.phaseEndsAt = now + (this.phase === "ENDED" ? END_SCREEN_MS : MATCH_MS);
     }
     if (!this.isWaitingForPlayers && now >= this.phaseEndsAt) {
@@ -641,7 +723,8 @@ export class GameRoom {
         crouching: player.physics.crouching, isSliding: player.physics.isSliding,
         onGround: player.physics.onGround, alive: player.alive, spawnedAt: player.spawnedAt,
       });
-      while (player.history.length > 1 && now - player.history[0]!.time > HISTORY_MS) player.history.shift();
+      while (player.history.length > MAX_HISTORY_FRAMES
+        || (player.history.length > 1 && now - player.history[0]!.time > HISTORY_MS)) player.history.shift();
     }
     this.sendServerPings(now);
     if (now - this.lastSnapshotAt >= 50) {
@@ -658,6 +741,30 @@ export class GameRoom {
   }
 
   private tickPlayer(player: PlayerState, now: number): void {
+    if (!isClassId(player.classId)) player.classId = "triggerman";
+    if (!player.physics?.position || !player.physics?.velocity) {
+      this.spawn(player, now);
+      return;
+    }
+    player.maxHealth = player.bot ? BOT_MAX_HP : WEAPONS[player.classId].maxHealth;
+    if (!Number.isFinite(player.spawnedAt)) player.spawnedAt = now - SPAWN_SHIELD_MS;
+    else if (player.spawnedAt > now) player.spawnedAt = now;
+    if (!Number.isFinite(player.lastDamageAt)) player.lastDamageAt = now;
+    else if (player.lastDamageAt > now) player.lastDamageAt = now;
+    if (!Number.isFinite(player.lastShotAt) && player.lastShotAt !== Number.NEGATIVE_INFINITY) {
+      player.lastShotAt = Number.NEGATIVE_INFINITY;
+    }
+    else if (player.lastShotAt > now) player.lastShotAt = now;
+    if (!Number.isFinite(player.lastKnifeAt) && player.lastKnifeAt !== Number.NEGATIVE_INFINITY) {
+      player.lastKnifeAt = Number.NEGATIVE_INFINITY;
+    }
+    else if (player.lastKnifeAt > now) player.lastKnifeAt = now;
+    if (!Number.isFinite(player.lastWeaponSwitchAt)
+      && player.lastWeaponSwitchAt !== Number.NEGATIVE_INFINITY) player.lastWeaponSwitchAt = 0;
+    else if (player.lastWeaponSwitchAt > now) player.lastWeaponSwitchAt = now;
+    if (!Number.isFinite(player.shotBloom)) player.shotBloom = 0;
+    if (!Number.isSafeInteger(player.lastProcessedSeq) || player.lastProcessedSeq < 0) player.lastProcessedSeq = 0;
+    if (!Number.isFinite(player.rttMs) || player.rttMs < 0) player.rttMs = 0;
     player.score = Math.max(0, Number.isFinite(player.score) ? player.score : 0);
     player.kills = Math.max(0, Number.isFinite(player.kills) ? player.kills : 0);
     player.deaths = Math.max(0, Number.isFinite(player.deaths) ? player.deaths : 0);
@@ -669,17 +776,37 @@ export class GameRoom {
       this.spawn(player, now);
       return;
     }
+    for (const axis of ["x", "y", "z"] as const) {
+      if (!Number.isFinite(player.physics.velocity[axis])) player.physics.velocity[axis] = 0;
+      player.physics.velocity[axis] = clamp(player.physics.velocity[axis], -40, 40);
+    }
+    player.yaw = wrapYaw(player.yaw);
+    player.pitch = clamp(player.pitch, -1.55, 1.55);
+    if (!isWeaponSlot(player.weaponSlot)) player.weaponSlot = "primary";
     if (!player.alive) {
       if (!Number.isFinite(player.respawnAt) || player.respawnAt <= 0
-        || now >= player.respawnAt - RESPAWN_TICK_MS) {
+        || now >= player.respawnAt) {
         this.spawn(player, now);
+      } else {
+        player.respawnAt = Math.min(player.respawnAt, now + RESPAWN_MS);
+        player.deadUntil = player.respawnAt;
       }
       return;
     }
     player.health = clamp(Number.isFinite(player.health) ? player.health : player.maxHealth, 0, player.maxHealth);
+    if (player.health <= 0) {
+      player.alive = false;
+      player.respawnAt = now + RESPAWN_MS;
+      player.deadUntil = player.respawnAt;
+      return;
+    }
     player.ammo = clamp(Number.isFinite(player.ammo) ? player.ammo : 0, 0, WEAPONS[player.classId].magazine);
     player.score = Math.max(0, Number.isFinite(player.score) ? player.score : 0);
     const hadReloadDeadline = player.reloadingUntil > 0;
+    if (Number.isFinite(player.reloadingUntil)
+      && player.reloadingUntil > now + WEAPONS[player.classId].reloadMs) {
+      player.reloadingUntil = now + WEAPONS[player.classId].reloadMs;
+    }
     const reloadFinished = !Number.isFinite(player.reloadingUntil)
       || (player.reloadingUntil > 0 && now >= player.reloadingUntil);
     if (reloadFinished) {
@@ -718,6 +845,32 @@ export class GameRoom {
   }
 
   private botInput(player: PlayerState, now: number): InputPacket {
+    if (!Number.isSafeInteger(player.botTarget)) player.botTarget = 0;
+    player.botTarget = ((player.botTarget % BOT_WAYPOINTS.length) + BOT_WAYPOINTS.length) % BOT_WAYPOINTS.length;
+    if (![player.botStrafeDirection, player.botStrafeUntil, player.botNextJumpAt,
+      player.botFireAt, player.botReactionUntil, player.botLostAt, player.botCoverUntil,
+      player.botPeekPauseUntil, player.botBurstLeft]
+      .every(Number.isFinite)) {
+      player.botStrafeDirection = 1;
+      player.botStrafeUntil = 0;
+      player.botNextJumpAt = 0;
+      player.botFireAt = 0;
+      player.botReactionUntil = now;
+      player.botCoverUntil = 0;
+      player.botPeekPauseUntil = 0;
+      player.botLostAt = 0;
+      player.botBurstLeft = 0;
+    }
+    for (const timestamp of ["botStrafeUntil", "botNextJumpAt", "botFireAt",
+      "botReactionUntil", "botCoverUntil", "botPeekPauseUntil"] as const) {
+      if (player[timestamp] > now + 6_000) player[timestamp] = now;
+    }
+    if (player.botLostAt > now) player.botLostAt = now;
+    player.botBurstLeft = clamp(Math.floor(player.botBurstLeft), 0, BOT_BURST_MAX);
+    if (player.botLastKnownPosition
+      && ![player.botLastKnownPosition.x, player.botLastKnownPosition.y, player.botLastKnownPosition.z].every(Number.isFinite)) {
+      player.botLastKnownPosition = null;
+    }
     const eyeY = player.physics.position.y + STAND_EYE_Y;
     const visibleEnemies = this.getAllPlayers()
       .filter((other) => other !== player && !(player.bot && other.bot)
@@ -740,7 +893,10 @@ export class GameRoom {
     let target = selected?.player;
     if (target?.id !== player.botTargetId) {
       player.botTargetId = target?.id ?? null;
-      player.botReactionUntil = now + 250 + Math.random() * 200;
+      // Bots wait 450–650ms after gaining line of sight before firing their first shot.
+      player.botReactionUntil = now + BOT_REACTION_MIN_MS + Math.random() * (BOT_REACTION_MAX_MS - BOT_REACTION_MIN_MS);
+      player.botBurstLeft = 0;
+      player.botCoverUntil = 0;
     }
     if (target) {
       player.botLastKnownPosition = { ...target.physics.position };
@@ -769,12 +925,25 @@ export class GameRoom {
         player.lastWeaponSwitchAt = now;
         player.reloadingUntil = 0;
       }
-      moveF = distance > 16 ? 0.65 : distance > KNIFE_REACH ? 0.35 : -0.1;
-      if (now >= player.botStrafeUntil) {
-        player.botStrafeDirection = Math.random() < 0.5 ? -1 : 1;
-        player.botStrafeUntil = now + 550 + Math.random() * 500;
+      // Bot movement: 0.68x human speed with calmer, smoother strafing.
+      // Bots briefly pause (0.35s–0.55s) during their peek burst so aiming
+      // feels crisp, and back off to cover while reloading after a burst.
+      const inCover = now < player.botCoverUntil;
+      const peekPause = !inCover && now < player.botPeekPauseUntil;
+      if (inCover) {
+        moveF = -0.45;
+        moveR = player.botStrafeDirection * 0.2;
+      } else if (peekPause) {
+        moveF = 0;
+        moveR = 0;
+      } else {
+        moveF = distance > 16 ? 0.65 : distance > KNIFE_REACH ? 0.35 : -0.1;
+        if (now >= player.botStrafeUntil) {
+          player.botStrafeDirection = Math.random() < 0.5 ? -1 : 1;
+          player.botStrafeUntil = now + 900 + Math.random() * 900;
+        }
+        moveR = player.botStrafeDirection * 0.5;
       }
-      moveR = player.botStrafeDirection * 0.75;
       if (now >= player.botNextJumpAt) {
         jump = true;
         player.botNextJumpAt = now + 1_800 + Math.random() * 1_400;
@@ -785,11 +954,11 @@ export class GameRoom {
       aimZ = player.botLastKnownPosition.z;
       moveF = 0.8;
     } else {
-      const waypoint = BOT_WAYPOINTS[player.botTarget % BOT_WAYPOINTS.length]!;
+      const waypoint = BOT_WAYPOINTS[player.botTarget]!;
       const dx = waypoint.x - player.physics.position.x;
       const dz = waypoint.z - player.physics.position.z;
       if (Math.hypot(dx, dz) < 2) player.botTarget = (player.botTarget + 1) % BOT_WAYPOINTS.length;
-      const next = BOT_WAYPOINTS[player.botTarget % BOT_WAYPOINTS.length]!;
+      const next = BOT_WAYPOINTS[player.botTarget]!;
       aimX = next.x;
       aimZ = next.z;
       moveF = 1;
@@ -800,7 +969,7 @@ export class GameRoom {
     const desiredYaw = Math.atan2(-dx, -dz);
     const desiredPitch = Math.atan2(dy, Math.max(0.001, Math.hypot(dx, dz)));
     return {
-      type: "input", seq: 0, moveF, moveR, jump, crouch: false, ads: false,
+      type: "input", seq: 0, moveF: moveF * BOT_SPEED_MULTIPLIER, moveR: moveR * BOT_SPEED_MULTIPLIER, jump, crouch: false, ads: false,
       yaw: rotateToward(player.yaw, desiredYaw, 3.2 * FIXED_DT),
       pitch: player.pitch + clamp(desiredPitch - player.pitch, -2.2 * FIXED_DT, 2.2 * FIXED_DT),
     };
@@ -808,8 +977,13 @@ export class GameRoom {
 
   private botFire(bot: PlayerState, now: number): void {
     const target = this.getAllPlayers().find((player) => player.id === bot.botTargetId);
-    if (!target || (bot.bot && target.bot) || !target.alive || now - target.spawnedAt < SPAWN_SHIELD_MS
-      || now < bot.botReactionUntil || now < bot.botFireAt) return;
+    if (!target || (bot.bot && target.bot) || !target.alive || now - target.spawnedAt < SPAWN_SHIELD_MS) return;
+    // Peeking again after a cover cycle: apply a fresh LOS reaction delay.
+    if (bot.botCoverUntil > 0 && now >= bot.botCoverUntil) {
+      bot.botCoverUntil = 0;
+      bot.botReactionUntil = now + BOT_REACTION_MIN_MS + Math.random() * (BOT_REACTION_MAX_MS - BOT_REACTION_MIN_MS);
+    }
+    if (now < bot.botCoverUntil || now < bot.botReactionUntil || now < bot.botFireAt) return;
     const origin = { ...bot.physics.position, y: bot.physics.position.y + STAND_EYE_Y };
     const aim = {
       x: target.physics.position.x,
@@ -819,8 +993,18 @@ export class GameRoom {
     const distance = Math.sqrt(distanceSquared(origin, aim));
     if (distance > 45 || !this.hasLineOfSight(origin, aim, distance)) return;
     const weapon = WEAPONS[bot.classId];
-    bot.botFireAt = now + (bot.weaponSlot === "knife" ? KNIFE_COOLDOWN_MS : weapon.fireIntervalMs);
-    const spread = 0.045 + Math.random() * 0.03;
+    // Fire short bursts of 2–3 shots with realistic spread, then move to cover 1.5–2.5s to reload.
+    if (bot.botBurstLeft <= 0) {
+      bot.botBurstLeft = BOT_BURST_MIN + Math.floor(Math.random() * (BOT_BURST_MAX - BOT_BURST_MIN + 1));
+      // Brief peek pause (0.35s–0.55s) so shots land crisply while the bot holds still.
+      bot.botPeekPauseUntil = now + 350 + Math.random() * 200;
+    }
+    bot.botBurstLeft -= 1;
+    bot.botFireAt = now + (bot.weaponSlot === "knife" ? KNIFE_COOLDOWN_MS : weapon.fireIntervalMs * 0.75);
+    if (bot.botBurstLeft <= 0) {
+      bot.botCoverUntil = now + BOT_COVER_MIN_MS + Math.random() * (BOT_COVER_MAX_MS - BOT_COVER_MIN_MS);
+    }
+    const spread = BOT_SPREAD_MIN_RAD + Math.random() * (BOT_SPREAD_MAX_RAD - BOT_SPREAD_MIN_RAD);
     this.shoot(
       bot,
       bot.yaw + (Math.random() * 2 - 1) * spread,
@@ -902,9 +1086,22 @@ export class GameRoom {
   }
 
   private send(socket: WebSocket, message: ServerMessage, except?: WebSocket): void {
-    if (socket === except || socket.readyState !== 1) return;
-    socket.send(JSON.stringify(message));
+    if (socket === except || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(JSON.stringify(message));
+    } catch (error) {
+      console.warn("BLOCKSTRIKE could not send a room message; terminating the connection.", error);
+      socket.terminate();
+    }
   }
+}
+
+function isClassId(value: unknown): value is ClassId {
+  return value === "triggerman" || value === "hunter" || value === "runner";
+}
+
+function isWeaponSlot(value: unknown): value is WeaponSlot {
+  return value === "primary" || value === "knife";
 }
 
 function distanceSquared(a: Vec3, b: Vec3): number {

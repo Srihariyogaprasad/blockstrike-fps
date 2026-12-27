@@ -28,15 +28,14 @@ Vercel serves the static Vite client; it does not host the persistent, 60 Hz Web
 ### Game server (Render)
 
 1. Create a Render Web Service from this repository and use the included `render.yaml` (or configure the service manually).
-2. The build command is `npm ci --include=dev && npm run build:server`; the start command is `npm start`. The service listens on Render's injected `PORT` and exposes `/health`.
-3. Keep `SERVE_CLIENT=false` on the game server. `ALLOWED_ORIGINS` is optional and accepts a comma-separated list of exact frontend origins, for example `https://blockstrike.vercel.app`. When unset, browser origins are allowed so the first deployment can connect.
+2. The build command is `npm ci --include=dev && npm run build`; it produces both `dist/client` and `dist/server/index.cjs`. The start command is `npm start`. The service listens on Render's injected `PORT`, serves the frontend at `/`, and exposes `/health`.
+3. `ALLOWED_ORIGINS` is optional and accepts comma-separated exact origins. Localhost and Vercel deployments are allowed by default; the Render service accepts the known Blockstrike Render origins. Add any custom frontend origin here before deploying it.
 4. Use an always-on instance for persistent multiplayer WebSockets; scale its resources to match expected concurrent rooms.
 
 ### Frontend (Vercel)
 
-1. Import the repository into Vercel. It uses `vercel.json` to run `npm run build:client`, publish `dist/client`, and route client-side paths to `index.html`.
-2. In Vercel project settings, add `VITE_WS_URL` with the Render service origin, for example `https://blockstrike-server.onrender.com`. The browser converts `https` to `wss` and appends `/ws`; an explicit `wss://.../ws` value works too.
-3. Redeploy the frontend after setting the variable. Once the Vercel origin is known, optionally set the matching exact origin in Render's `ALLOWED_ORIGINS` and redeploy the server.
+1. Import the repository into Vercel. It uses `vercel.json` to run `npm run build:client` and publish `dist/client`; static assets are served directly so missing asset URLs return 404 instead of the app shell.
+2. Production builds default to `wss://blockstrike-fps.onrender.com/ws`. If your Render service uses a different hostname, set `VITE_WS_URL` in Vercel to its `https://` or `wss://` origin and redeploy.
 
 ## Private invites
 

@@ -128,6 +128,14 @@ const PALETTES: Record<ClassId, { cloth: string; accent: string; skin: string }>
   runner: { cloth: "#744f3e", accent: "#67c6c0", skin: "#c99370" },
 };
 
+let canvasFallbackWarningShown = false;
+
+function warnCanvasFallback(): void {
+  if (canvasFallbackWarningShown) return;
+  canvasFallbackWarningShown = true;
+  console.warn("Canvas 2D is unavailable; some arena textures and labels will use fallbacks.");
+}
+
 function pixelTexture(
   width: number,
   height: number,
@@ -139,8 +147,8 @@ function pixelTexture(
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas 2D is unavailable.");
-  paint(context);
+  if (context) paint(context);
+  else warnCanvasFallback();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
@@ -333,16 +341,18 @@ function nameTexture(name: string): THREE.CanvasTexture {
   canvas.width = 512;
   canvas.height = 128;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas 2D is unavailable.");
-  context.fillStyle = "rgba(19, 28, 25, .82)";
-  context.fillRect(16, 19, 480, 88);
-  context.fillStyle = "#d4b66f";
-  context.fillRect(25, 28, 5, 70);
-  context.font = "bold 42px Arial, sans-serif";
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillStyle = "#f5f1df";
-  context.fillText(name, 264, 65, 438);
+  if (!context) warnCanvasFallback();
+  if (context) {
+    context.fillStyle = "rgba(19, 28, 25, .82)";
+    context.fillRect(16, 19, 480, 88);
+    context.fillStyle = "#d4b66f";
+    context.fillRect(25, 28, 5, 70);
+    context.font = "bold 42px Arial, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#f5f1df";
+    context.fillText(name, 264, 65, 438);
+  }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
@@ -350,12 +360,12 @@ function nameTexture(name: string): THREE.CanvasTexture {
   return texture;
 }
 
-function makeHealthTexture(): { texture: THREE.CanvasTexture; canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } {
+function makeHealthTexture(): { texture: THREE.CanvasTexture; canvas: HTMLCanvasElement; context: CanvasRenderingContext2D | null } {
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 24;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas 2D is unavailable.");
+  if (!context) warnCanvasFallback();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
@@ -363,7 +373,8 @@ function makeHealthTexture(): { texture: THREE.CanvasTexture; canvas: HTMLCanvas
   return { texture, canvas, context };
 }
 
-function updateHealthTexture(context: CanvasRenderingContext2D, canvas: HTMLCanvasElement, ratio: number): void {
+function updateHealthTexture(context: CanvasRenderingContext2D | null, canvas: HTMLCanvasElement, ratio: number): void {
+  if (!context) return;
   context.clearRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = "rgba(10, 15, 16, .78)";
   context.fillRect(0, 0, canvas.width, canvas.height);
@@ -403,8 +414,9 @@ export class GameRenderer {
   private readonly viewModels = new Map<ClassId, THREE.Group>();
   private readonly knifeViewModel = new THREE.Group();
   private readonly viewModelMaterials: THREE.Material[] = [];
-  private readonly flash: THREE.Mesh;
-  private readonly flashLight: THREE.PointLight;
+  private readonly loggedSetupErrors = new Set<string>();
+  private readonly flash!: THREE.Mesh;
+  private readonly flashLight!: THREE.PointLight;
   private readonly floorTexture = makeFloorTexture();
   private readonly wallTexture = makeMasonryTexture();
   private readonly crateTexture = makeCrateTexture();
@@ -417,20 +429,31 @@ export class GameRenderer {
   private readonly banners: { pivot: THREE.Group; phase: number }[] = [];
   private readonly turbines: { rotor: THREE.Group; phase: number; speed: number }[] = [];
   private readonly holoRings: THREE.Mesh[] = [];
-  private readonly resizeObserver: ResizeObserver;
+  private readonly resizeObserver: ResizeObserver | null;
+  private readonly resizeFallback = (): void => this.resize();
+  private readonly contextLostHandler = (event: Event): void => {
+    event.preventDefault();
+    console.warn("BLOCKSTRIKE WebGL context was lost; waiting for browser recovery.");
+  };
+  private readonly contextRestoredHandler = (): void => {
+    console.info("BLOCKSTRIKE WebGL context restored.");
+    this.resize();
+    this.lastSkyUpdateAt = -Infinity;
+    this.lastLightingUpdateAt = -Infinity;
+  };
   private readonly damageShakeDirection = new THREE.Vector3();
-  private readonly hemisphereLight: THREE.HemisphereLight;
-  private readonly sunLight: THREE.DirectionalLight;
-  private readonly fillLight: THREE.DirectionalLight;
-  private readonly sunDisc: THREE.Mesh;
-  private readonly moonDisc: THREE.Mesh;
+  private readonly hemisphereLight!: THREE.HemisphereLight;
+  private readonly sunLight!: THREE.DirectionalLight;
+  private readonly fillLight!: THREE.DirectionalLight;
+  private readonly sunDisc!: THREE.Mesh;
+  private readonly moonDisc!: THREE.Mesh;
   private readonly cornerLamps: THREE.PointLight[] = [];
   private readonly cornerLampMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly beaconLights: THREE.PointLight[] = [];
   private readonly beaconMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly windowMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly perimeterNeonMaterials: THREE.MeshBasicMaterial[] = [];
-  private readonly stars: THREE.Points;
+  private readonly stars!: THREE.Points;
   private latestPlayers: PublicPlayer[] = [];
   private flashUntil = 0;
   private damageShakeUntil = 0;
@@ -451,71 +474,142 @@ export class GameRenderer {
   private disposed = false;
 
   constructor(private readonly container: HTMLElement, mobileMode = false) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+    let webglRenderer: THREE.WebGLRenderer;
+    try {
+      webglRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+    } catch (error) {
+      throw new Error(`[BLOCKSTRIKE renderer] WebGLRenderer could not be created: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.renderer = webglRenderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.5 : 2));
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.92;
+    // Safety net: an explicit clear color so the screen never sits flat gray
+    // if the sky texture or fog fails to apply.
+    this.renderer.setClearColor(0x11151b, 1);
     this.renderer.domElement.className = "game-canvas";
     this.renderer.domElement.setAttribute("aria-label", "BLOCKSTRIKE arena");
+    this.renderer.domElement.addEventListener("webglcontextlost", this.contextLostHandler);
+    this.renderer.domElement.addEventListener("webglcontextrestored", this.contextRestoredHandler);
     container.append(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 180);
     this.camera.rotation.order = "YXZ";
-    this.scene.background = this.skyTexture;
-    this.scene.fog = new THREE.Fog("#aab8b5", 105, 245);
-    this.hemisphereLight = new THREE.HemisphereLight("#c7e0e8", "#756d60", 1.25);
-    this.scene.add(this.hemisphereLight);
-    this.sunLight = new THREE.DirectionalLight("#f6d39c", 1.65);
-    this.sunLight.position.set(-22, 38, 17);
-    this.scene.add(this.sunLight);
-    this.fillLight = new THREE.DirectionalLight("#abc7db", 0.5);
-    this.fillLight.position.set(24, 18, -28);
-    this.scene.add(this.fillLight);
-    const sunMaterial = new THREE.MeshBasicMaterial({
-      color: "#f6d39c", transparent: true, opacity: 1, depthWrite: false,
-    });
-    this.sunDisc = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 10), sunMaterial);
-    this.sunDisc.position.set(-22, 38, -58);
-    this.scene.add(this.sunDisc);
-    const moonMaterial = new THREE.MeshBasicMaterial({ color: "#e1ebff", transparent: true, opacity: 0 });
-    this.moonDisc = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 10), moonMaterial);
-    this.moonDisc.position.set(22, 35, -60);
-    this.scene.add(this.moonDisc);
-    const starPositions: number[] = [];
-    for (let index = 0; index < 150; index++) {
-      const angle = Math.random() * Math.PI * 2;
-      const height = 0.18 + Math.random() * 0.8;
-      starPositions.push(Math.cos(angle) * 155, height * 110, Math.sin(angle) * 155);
-    }
-    const starGeometry = new THREE.BufferGeometry();
-    starGeometry.setAttribute("position", new THREE.Float32BufferAttribute(starPositions, 3));
-    this.stars = new THREE.Points(starGeometry, new THREE.PointsMaterial({
-      color: "#e6eaff", size: 0.28, transparent: true, opacity: 0, depthWrite: false,
-    }));
-    this.scene.add(this.stars);
-    this.createMap();
-    this.createArenaDecorations();
-    this.createEnvironmentalAccents();
-    this.setTimeOfDay("day");
-    this.createEffectPools();
-    this.createViewModel();
-
-    const flashMaterial = new THREE.MeshBasicMaterial({
-      color: "#fff2ac", transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
-    });
-    this.flash = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.32), flashMaterial);
-    this.flash.position.set(0.37, -0.27, -1.32);
-    this.camera.add(this.flash);
-    this.flashLight = new THREE.PointLight("#ffc46a", 0, 7, 2);
-    this.flashLight.position.set(0.35, -0.25, -1.1);
-    this.camera.add(this.flashLight);
     this.scene.add(this.camera);
+    try {
+      this.scene.background = this.skyTexture;
+      this.scene.fog = new THREE.Fog("#aab8b5", 105, 245);
+    } catch (error) {
+      this.logSetupError("sky dome and fog", error);
+    }
 
-    this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(container);
+    try {
+      this.hemisphereLight = new THREE.HemisphereLight("#c7e0e8", "#756d60", 1.25);
+      this.scene.add(this.hemisphereLight);
+      this.sunLight = new THREE.DirectionalLight("#f6d39c", 1.65);
+      this.sunLight.position.set(-22, 38, 17);
+      this.scene.add(this.sunLight);
+      this.fillLight = new THREE.DirectionalLight("#abc7db", 0.5);
+      this.fillLight.position.set(24, 18, -28);
+      this.scene.add(this.fillLight);
+      const sunMaterial = new THREE.MeshBasicMaterial({
+        color: "#f6d39c", transparent: true, opacity: 1, depthWrite: false,
+      });
+      this.sunDisc = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 10), sunMaterial);
+      this.sunDisc.position.set(-22, 38, -58);
+      this.scene.add(this.sunDisc);
+      const moonMaterial = new THREE.MeshBasicMaterial({ color: "#e1ebff", transparent: true, opacity: 0 });
+      this.moonDisc = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 10), moonMaterial);
+      this.moonDisc.position.set(22, 35, -60);
+      this.scene.add(this.moonDisc);
+      const starPositions: number[] = [];
+      for (let index = 0; index < 150; index++) {
+        const angle = Math.random() * Math.PI * 2;
+        const height = 0.18 + Math.random() * 0.8;
+        starPositions.push(Math.cos(angle) * 155, height * 110, Math.sin(angle) * 155);
+      }
+      const starGeometry = new THREE.BufferGeometry();
+      starGeometry.setAttribute("position", new THREE.Float32BufferAttribute(starPositions, 3));
+      this.stars = new THREE.Points(starGeometry, new THREE.PointsMaterial({
+        color: "#e6eaff", size: 0.28, transparent: true, opacity: 0, depthWrite: false,
+      }));
+      this.scene.add(this.stars);
+    } catch (error) {
+      this.logSetupError("scene lighting and sky", error);
+    }
+
+    try {
+      this.createMap();
+    } catch (error) {
+      this.logSetupError("arena map", error);
+    }
+    try {
+      this.createArenaDecorations();
+    } catch (error) {
+      this.logSetupError("arena decorations", error);
+    }
+    try {
+      this.createEnvironmentalAccents();
+    } catch (error) {
+      this.logSetupError("environmental accents", error);
+    }
+    this.setTimeOfDay("day");
+    try {
+      this.createEffectPools();
+    } catch (error) {
+      this.logSetupError("effect pools", error);
+    }
+    try {
+      this.createViewModel();
+    } catch (error) {
+      this.logSetupError("view model", error);
+    }
+
+    try {
+      const flashMaterial = new THREE.MeshBasicMaterial({
+        color: "#fff2ac", transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+      });
+      this.flash = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.32), flashMaterial);
+      this.flash.position.set(0.37, -0.27, -1.32);
+      this.camera.add(this.flash);
+      this.flashLight = new THREE.PointLight("#ffc46a", 0, 7, 2);
+      this.flashLight.position.set(0.35, -0.25, -1.1);
+      this.camera.add(this.flashLight);
+    } catch (error) {
+      this.logSetupError("camera flash and overlay", error);
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    try {
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => this.resize());
+        resizeObserver.observe(container);
+      } else {
+        window.addEventListener("resize", this.resizeFallback);
+      }
+    } catch (error) {
+      this.logSetupError("resize observer", error);
+      window.addEventListener("resize", this.resizeFallback);
+    }
+    this.resizeObserver = resizeObserver;
     this.resize();
+
+    // Render immediately on startup so the arena is visible behind the start
+    // overlay before the first animation frame arrives.
+    try {
+      this.renderer.render(this.scene, this.camera);
+    } catch (error) {
+      this.logSetupError("initial arena render", error);
+    }
+  }
+
+  private logSetupError(label: string, error: unknown): void {
+    if (this.loggedSetupErrors.has(label)) return;
+    this.loggedSetupErrors.add(label);
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[BLOCKSTRIKE renderer] Degraded visuals: ${label} setup failed (${message}). Continuing without it.`);
   }
 
   get canvas(): HTMLCanvasElement {
@@ -679,12 +773,15 @@ export class GameRenderer {
       material.opacity = 0.22 + Math.sin(now * 0.002 + index) * 0.06;
     });
     this.updateViewModel(now, frame, localPlayer, locked, ads, yaw);
-    const flashMaterial = this.flash.material as THREE.MeshBasicMaterial;
     const flashStrength = this.flashUntil > now ? Math.min(1, (this.flashUntil - now) / 55) : 0;
-    flashMaterial.opacity = flashStrength * 0.95;
-    this.flashLight.intensity = flashStrength * 5;
+    if (this.flash) (this.flash.material as THREE.MeshBasicMaterial).opacity = flashStrength * 0.95;
+    if (this.flashLight) this.flashLight.intensity = flashStrength * 5;
     this.updateEffects(now, frame);
-    this.renderer.render(this.scene, this.camera);
+    try {
+      this.renderer.render(this.scene, this.camera);
+    } catch (error) {
+      this.logSetupError("arena frame render", error);
+    }
   }
 
   noteShot(classId: ClassId): void {
@@ -811,18 +908,34 @@ export class GameRenderer {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    this.resizeObserver.disconnect();
+    this.resizeObserver?.disconnect();
+    window.removeEventListener("resize", this.resizeFallback);
+    this.renderer.domElement.removeEventListener("webglcontextlost", this.contextLostHandler);
+    this.renderer.domElement.removeEventListener("webglcontextrestored", this.contextRestoredHandler);
     for (const avatar of this.avatars.values()) {
       this.scene.remove(avatar.group);
       disposeAvatar(avatar);
     }
     this.avatars.clear();
     this.latestPlayers = [];
+    const disposedWorldGeometries = new Set<THREE.BufferGeometry>();
+    const trackedMaterials = new Set<THREE.Material>(this.materials.values());
     for (const root of this.worldRoots) {
       root.traverse((object) => {
         if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.LineSegments) {
-          object.geometry.dispose();
+          if (!disposedWorldGeometries.has(object.geometry)) {
+            object.geometry.dispose();
+            disposedWorldGeometries.add(object.geometry);
+          }
+          const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
+          for (const material of objectMaterials) {
+            if (!trackedMaterials.has(material)) {
+              material.dispose();
+              trackedMaterials.add(material);
+            }
+          }
         }
       });
     }
@@ -833,18 +946,18 @@ export class GameRenderer {
       }
     });
     this.viewModelMaterials.forEach((material) => material.dispose());
-    this.flash.geometry.dispose();
-    (this.flash.material as THREE.Material).dispose();
-    this.flashLight.dispose();
-    this.sunDisc.geometry.dispose();
-    this.moonDisc.geometry.dispose();
-    this.stars.geometry.dispose();
-    (this.sunDisc.material as THREE.Material).dispose();
-    (this.moonDisc.material as THREE.Material).dispose();
-    (this.stars.material as THREE.Material).dispose();
-    this.hemisphereLight.dispose();
-    this.sunLight.dispose();
-    this.fillLight.dispose();
+    this.flash?.geometry.dispose();
+    (this.flash?.material as THREE.Material | undefined)?.dispose();
+    this.flashLight?.dispose();
+    this.sunDisc?.geometry.dispose();
+    this.moonDisc?.geometry.dispose();
+    this.stars?.geometry.dispose();
+    (this.sunDisc?.material as THREE.Material | undefined)?.dispose();
+    (this.moonDisc?.material as THREE.Material | undefined)?.dispose();
+    (this.stars?.material as THREE.Material | undefined)?.dispose();
+    this.hemisphereLight?.dispose();
+    this.sunLight?.dispose();
+    this.fillLight?.dispose();
     this.cornerLamps.forEach((light) => light.dispose());
     this.beaconLights.forEach((light) => light.dispose());
     this.materials.forEach((material) => material.dispose());
@@ -1059,6 +1172,9 @@ export class GameRenderer {
   private updateLighting(now: number): void {
     if (this.timeOfDay !== "auto" && this.lastLightingUpdateAt > -Infinity) return;
     if (this.timeOfDay === "auto" && now - this.lastLightingUpdateAt < 50) return;
+    // Guard against a degraded setup where lights were not created.
+    if (!this.hemisphereLight || !this.sunLight || !this.fillLight || !this.scene.fog
+      || !this.sunDisc || !this.moonDisc || !this.stars) return;
     let preset: LightingPreset;
     if (this.timeOfDay === "auto") {
       const cycle = ((now - this.timeCycleStartedAt) % 210_000) / 210_000;
@@ -1943,6 +2059,7 @@ export class GameRenderer {
         : block?.material === "platform" ? "#c8b995" : "#a99272";
     for (let index = 0; index < 6; index++) {
       const chip = this.takeChip(position, color);
+      if (!chip) continue;
       chip.velocity.set(
         direction.x * 1.4 + (Math.random() - 0.5) * 4,
         direction.y * 1.4 + 1 + Math.random() * 3,
@@ -1955,6 +2072,7 @@ export class GameRenderer {
   private spawnVoxelBurst(position: THREE.Vector3, color: string, count: number): void {
     for (let index = 0; index < count; index++) {
       const chip = this.takeChip(position, color);
+      if (!chip) continue;
       const direction = new THREE.Vector3(
         Math.random() - 0.5,
         Math.random() * 0.9 + 0.15,
@@ -1965,11 +2083,11 @@ export class GameRenderer {
     }
   }
 
-  private takeChip(position: THREE.Vector3, color: string): VoxelParticle {
+  private takeChip(position: THREE.Vector3, color: string): VoxelParticle | null {
     let chip = this.chipPool.pop();
     if (!chip) {
       chip = this.activeChips.shift();
-      if (!chip) throw new Error("Voxel particle pool is empty.");
+      if (!chip) return null;
       chip.mesh.visible = false;
     }
     chip.mesh.position.copy(position);
@@ -2004,7 +2122,8 @@ export class GameRenderer {
   private addImpactDecal(position: THREE.Vector3, direction: Vec3): void {
     let decal = this.decalPool.pop();
     if (!decal) decal = this.activeDecals.shift();
-    if (!decal) return;
+    if (!decal || ![direction.x, direction.y, direction.z].every(Number.isFinite)
+      || Math.hypot(direction.x, direction.y, direction.z) < 1e-6) return;
     const normal = new THREE.Vector3(-direction.x, -direction.y, -direction.z).normalize();
     decal.mesh.position.copy(position).addScaledVector(normal, 0.015);
     decal.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);

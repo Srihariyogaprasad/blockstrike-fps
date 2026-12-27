@@ -1,7 +1,8 @@
 import { ARENA_BLOCKS } from "./map";
 import {
   clamp, CROUCH_HEIGHT, FIXED_DT, HEAD_HEIGHT, HEAD_WIDTH, MAX_HORIZONTAL_SPEED, PLAYER_DEPTH, PLAYER_WIDTH,
-  STAND_HEIGHT, STEP_HEIGHT, type AABB, type InputPacket, type PhysicsState, type Vec3, type WeaponSlot,
+  STAND_HEIGHT, STEP_HEIGHT, HUMAN_BODY_EXTRA_XZ, HUMAN_BODY_EXTRA_Y, HUMAN_HEAD_EXTRA_XZ, HUMAN_HEAD_EXTRA_Y,
+  type AABB, type InputPacket, type PhysicsState, type Vec3, type WeaponSlot,
   wrapYaw,
 } from "./types";
 import { WEAPONS } from "./weapons";
@@ -16,12 +17,14 @@ function overlaps(aMin: Vec3, aMax: Vec3, box: AABB): boolean {
 }
 
 function playerIntersects(position: Vec3, height: number): boolean {
+  if (![position.x, position.y, position.z, height].every(Number.isFinite)) return true;
   const min = { x: position.x - HALF_W, y: position.y, z: position.z - HALF_D };
   const max = { x: position.x + HALF_W, y: position.y + height, z: position.z + HALF_D };
   return ARENA_BLOCKS.some((box) => overlaps(min, max, box));
 }
 
 export function canUncrouch(position: Vec3): boolean {
+  if (![position.x, position.y, position.z].every(Number.isFinite)) return false;
   return !playerIntersects(position, STAND_HEIGHT);
 }
 
@@ -92,37 +95,57 @@ export function stepPlayerPhysics(
   dt = FIXED_DT,
   weaponSlot: WeaponSlot = "primary",
 ): void {
-  const frame = Math.min(dt, 0.05);
+  if (!state.position || !state.velocity) {
+    state.position = { x: 0, y: 0, z: 0 };
+    state.velocity = { x: 0, y: 0, z: 0 };
+  }
+  for (const axis of ["x", "y", "z"] as const) {
+    state.position[axis] = Number.isFinite(state.position[axis]) ? state.position[axis] : 0;
+    state.velocity[axis] = Number.isFinite(state.velocity[axis])
+      ? clamp(state.velocity[axis], -40, 40) : 0;
+  }
+  state.onGround = typeof state.onGround === "boolean" ? state.onGround : false;
+  state.crouching = typeof state.crouching === "boolean" ? state.crouching : false;
+  state.isSliding = typeof state.isSliding === "boolean" ? state.isSliding : false;
+  state.coyoteTime = clamp(Number.isFinite(state.coyoteTime) ? state.coyoteTime : 0, 0, 0.08);
+  state.jumpBuffer = clamp(Number.isFinite(state.jumpBuffer) ? state.jumpBuffer : 0, 0, 0.1);
+  state.slideTime = clamp(Number.isFinite(state.slideTime) ? state.slideTime : 0, 0, 0.55);
+  const frame = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
+  const weapon = WEAPONS[classId] ?? WEAPONS.triggerman;
+  const yaw = wrapYaw(input.yaw);
+  const moveF = Number.isFinite(input.moveF) ? input.moveF : 0;
+  const moveR = Number.isFinite(input.moveR) ? input.moveR : 0;
+  if (frame === 0) return;
   const previousGrounded = state.onGround;
   const wasSliding = state.isSliding;
-  state.jumpBuffer = input.jump ? 0.1 : Math.max(0, state.jumpBuffer - frame);
+  state.jumpBuffer = input.jump === true ? 0.1 : Math.max(0, state.jumpBuffer - frame);
   state.coyoteTime = state.onGround ? 0.08 : Math.max(0, state.coyoteTime - frame);
-  const speed = WEAPONS[classId].speed * (weaponSlot === "knife" ? 1.2 : 1)
+  const speed = weapon.speed * (weaponSlot === "knife" ? 1.2 : 1)
     * (input.ads && weaponSlot === "primary" ? 0.78 : 1);
 
-  if (input.crouch && state.onGround && Math.hypot(state.velocity.x, state.velocity.z) > 5) {
+  if (input.crouch === true && state.onGround && Math.hypot(state.velocity.x, state.velocity.z) > 5) {
     state.isSliding = true;
     state.slideTime = 0.55;
   }
-  if (!input.crouch) state.isSliding = false;
+  if (input.crouch !== true) state.isSliding = false;
   if (state.isSliding) {
     state.slideTime = Math.max(0, state.slideTime - frame);
-    if (!input.crouch || state.slideTime === 0) state.isSliding = false;
+    if (input.crouch !== true || state.slideTime === 0) state.isSliding = false;
   }
-  let wantsCrouch = input.crouch || state.isSliding;
+  let wantsCrouch = input.crouch === true || state.isSliding;
   if (!wantsCrouch && state.crouching && !canUncrouch(state.position)) wantsCrouch = true;
   state.crouching = wantsCrouch;
   const height = state.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
 
-  let forward = clamp(input.moveF, -1, 1);
-  let right = clamp(input.moveR, -1, 1);
+  let forward = clamp(moveF, -1, 1);
+  let right = clamp(moveR, -1, 1);
   const inputLength = Math.hypot(forward, right);
   if (inputLength > 1) {
     forward /= inputLength;
     right /= inputLength;
   }
-  const desiredX = (-Math.sin(input.yaw) * forward + Math.cos(input.yaw) * right) * 8.2 * speed;
-  const desiredZ = (-Math.cos(input.yaw) * forward - Math.sin(input.yaw) * right) * 8.2 * speed;
+  const desiredX = (-Math.sin(yaw) * forward + Math.cos(yaw) * right) * 8.2 * speed;
+  const desiredZ = (-Math.cos(yaw) * forward - Math.sin(yaw) * right) * 8.2 * speed;
   const acceleration = state.onGround ? 48 : 19;
   const friction = state.isSliding ? 1.2 : state.onGround ? (inputLength > 0 ? 8 : 13) : 0.35;
   if (inputLength > 0) {
@@ -133,7 +156,7 @@ export function stepPlayerPhysics(
     state.velocity.z *= Math.max(0, 1 - friction * frame);
   }
 
-  if (input.jump && (state.onGround || state.coyoteTime > 0)) {
+  if (input.jump === true && (state.onGround || state.coyoteTime > 0)) {
     state.velocity.y = wasSliding ? 8.2 : 7.2;
     if (wasSliding) {
       const speedNow = Math.hypot(state.velocity.x, state.velocity.z);
@@ -176,6 +199,10 @@ export function stepPlayerPhysics(
 }
 
 export function rayAabb(origin: Vec3, direction: Vec3, box: AABB, maxDistance = 200): number | null {
+  if (![origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance,
+    box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z].every(Number.isFinite)
+    || maxDistance < 0 || Math.hypot(direction.x, direction.y, direction.z) < 1e-8
+    || box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z) return null;
   let near = 0;
   let far = maxDistance;
   for (const axis of ["x", "y", "z"] as const) {
@@ -207,22 +234,36 @@ export function getAimDirection(yaw: number, pitch: number): Vec3 {
 }
 
 export function playerBodyBoxes(position: Vec3, crouching: boolean): { body: AABB; head: AABB } {
+  const safePosition = {
+    x: Number.isFinite(position.x) ? position.x : 0,
+    y: Number.isFinite(position.y) ? position.y : 0,
+    z: Number.isFinite(position.z) ? position.z : 0,
+  };
   const height = crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
   const headHeight = Math.min(HEAD_HEIGHT, height * 0.4);
   const head = {
-    min: { x: position.x - HEAD_WIDTH / 2, y: position.y + height - headHeight, z: position.z - HEAD_WIDTH / 2 },
-    max: { x: position.x + HEAD_WIDTH / 2, y: position.y + height, z: position.z + HEAD_WIDTH / 2 },
+    min: { x: safePosition.x - HEAD_WIDTH / 2, y: safePosition.y + height - headHeight, z: safePosition.z - HEAD_WIDTH / 2 },
+    max: { x: safePosition.x + HEAD_WIDTH / 2, y: safePosition.y + height, z: safePosition.z + HEAD_WIDTH / 2 },
     material: "cover" as const,
   };
   const body = {
-    min: { x: position.x - HALF_W, y: position.y, z: position.z - HALF_D },
-    max: { x: position.x + HALF_W, y: position.y + height - headHeight, z: position.z + HALF_D },
+    min: { x: safePosition.x - HALF_W, y: safePosition.y, z: safePosition.z - HALF_D },
+    max: { x: safePosition.x + HALF_W, y: safePosition.y + height - headHeight, z: safePosition.z + HALF_D },
     material: "cover" as const,
   };
   return { body, head };
 }
 
-export function playerShotBoxes(position: Vec3, crouching: boolean): { body: AABB; head: AABB } {
+export function playerShotBoxes(
+  position: Vec3,
+  crouching: boolean,
+  options?: {
+    bodyHorizontal?: number;
+    bodyVertical?: number;
+    headHorizontal?: number;
+    headVertical?: number;
+  },
+): { body: AABB; head: AABB } {
   const boxes = playerBodyBoxes(position, crouching);
   const expand = (box: AABB, horizontal: number, vertical: number): AABB => ({
     ...box,
@@ -237,8 +278,16 @@ export function playerShotBoxes(position: Vec3, crouching: boolean): { body: AAB
       z: box.max.z + horizontal,
     },
   });
+  // Human-vs-human competitive padding: identical for BOTH humans (+0.08 X/Z body,
+  // +0.06 head) so every player has 100% symmetrical, fair hitboxes.
+  const positive = (value: number | undefined, fallback: number): number =>
+    value !== undefined && Number.isFinite(value) ? Math.max(0, value) : fallback;
+  const bodyHorizontal = positive(options?.bodyHorizontal, HUMAN_BODY_EXTRA_XZ);
+  const bodyVertical = positive(options?.bodyVertical, HUMAN_BODY_EXTRA_Y);
+  const headHorizontal = positive(options?.headHorizontal, HUMAN_HEAD_EXTRA_XZ);
+  const headVertical = positive(options?.headVertical, HUMAN_HEAD_EXTRA_Y);
   return {
-    body: expand(boxes.body, 0.07, 0.05),
-    head: expand(boxes.head, 0.06, 0.04),
+    body: expand(boxes.body, bodyHorizontal, bodyVertical),
+    head: expand(boxes.head, headHorizontal, headVertical),
   };
 }

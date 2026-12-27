@@ -1,24 +1,35 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { GameRoom } from "./room";
 import { isValidRoomCode, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
 
-const configuredPort = process.env.PORT ? Number(process.env.PORT) : 3000;
-if (!Number.isInteger(configuredPort) || configuredPort < 1 || configuredPort > 65_535) {
+const PORT = Number(process.env.PORT) || 3000;
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
   console.error(`Invalid PORT "${process.env.PORT}". Set PORT to an integer from 1 to 65535.`);
   process.exit(1);
 }
-const PORT = configuredPort;
 const CLIENT_ROOT = resolve(process.cwd(), "dist/client");
 const CLIENT_INDEX = join(CLIENT_ROOT, "index.html");
-const IS_DEVELOPMENT = process.env.NODE_ENV === "development";
 const SERVE_CLIENT = process.env.SERVE_CLIENT?.toLowerCase() !== "false";
-const configuredOrigins = process.env.ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean);
-const ALLOWED_ORIGINS = configuredOrigins?.length ? new Set(configuredOrigins) : null;
-if (!IS_DEVELOPMENT && SERVE_CLIENT && !existsSync(CLIENT_INDEX)) {
+const MAX_ACTIVE_ROOMS = 32;
+const MAX_ACTIVE_CONNECTIONS = MAX_ACTIVE_ROOMS * 8;
+const ALLOWED_ORIGINS = new Set([
+  "https://blockstrike-fps.onrender.com",
+  "https://blockstrike-server.onrender.com",
+]);
+for (const origin of process.env.ALLOWED_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) ?? []) {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin) throw new Error("Origin must not include a path or trailing slash.");
+    ALLOWED_ORIGINS.add(parsed.origin);
+  } catch (error) {
+    console.warn(`Ignoring invalid ALLOWED_ORIGINS entry "${origin}".`, error);
+  }
+}
+if (SERVE_CLIENT && !existsSync(CLIENT_INDEX)) {
   console.error(`BLOCKSTRIKE client build is missing: ${CLIENT_INDEX}`);
   console.error("Run npm run build before npm start.");
   process.exit(1);
@@ -40,9 +51,15 @@ const contentTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".ico": "image/x-icon",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
+  ".wasm": "application/wasm",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
 };
 
@@ -56,9 +73,18 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
 }
 
 function isOriginAllowed(origin: string | undefined): boolean {
-  if (!origin) return ALLOWED_ORIGINS === null;
-  if (IS_DEVELOPMENT && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
-  return ALLOWED_ORIGINS === null || ALLOWED_ORIGINS.has(origin);
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin) return false;
+    const hostname = parsed.hostname.toLowerCase();
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:")
+      && ["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname)) return true;
+    if (parsed.protocol === "https:" && hostname.endsWith(".vercel.app")) return true;
+    return ALLOWED_ORIGINS.has(parsed.origin);
+  } catch {
+    return false;
+  }
 }
 
 function applyCors(request: IncomingMessage, response: ServerResponse): boolean {
@@ -77,15 +103,21 @@ function applyCors(request: IncomingMessage, response: ServerResponse): boolean 
 }
 
 function rejectUpgrade(socket: Duplex, status: number, message: string): void {
-  const title = status === 403 ? "Forbidden" : status === 404 ? "Not Found" : "Bad Request";
+  const title = status === 403 ? "Forbidden" : status === 404 ? "Not Found"
+    : status === 503 ? "Service Unavailable" : "Bad Request";
   if (socket.destroyed) return;
   socket.end(`HTTP/1.1 ${status} ${title}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${message}`);
 }
 
 function sendError(socket: WebSocket, message: string): void {
   if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: "error", message }));
-    socket.close(1008, "Invalid message");
+    try {
+      socket.send(JSON.stringify({ type: "error", message }));
+      socket.close(1008, "Invalid message");
+    } catch (error) {
+      console.warn("BLOCKSTRIKE could not send a WebSocket error response.", error);
+      socket.terminate();
+    }
   }
 }
 
@@ -101,58 +133,125 @@ function serveStatic(request: IncomingMessage, response: ServerResponse): void {
     response.writeHead(400).end("Bad request");
     return;
   }
-  const relativePath = normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, "").replace(/^[/\\]+/, "");
-  let filePath = resolve(CLIENT_ROOT, relativePath || "index.html");
-  if (!filePath.startsWith(`${CLIENT_ROOT}/`) && filePath !== CLIENT_ROOT) {
+  if (pathname.includes("\0")) {
+    response.writeHead(400).end("Bad request");
+    return;
+  }
+  let filePath = resolve(CLIENT_ROOT, pathname.replace(/^[/\\]+/, "") || "index.html");
+  if (filePath !== CLIENT_ROOT && !filePath.startsWith(`${CLIENT_ROOT}${sep}`)) {
     response.writeHead(403).end();
     return;
   }
-  if (existsSync(filePath) && statSync(filePath).isDirectory()) filePath = join(filePath, "index.html");
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-    if (extname(pathname)) {
+  try {
+    if (!existsSync(filePath)) {
       response.writeHead(404, { "x-content-type-options": "nosniff" }).end("Not found");
       return;
     }
-    filePath = CLIENT_INDEX;
+    if (statSync(filePath).isDirectory()) filePath = join(filePath, "index.html");
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      response.writeHead(404, { "x-content-type-options": "nosniff" }).end("Not found");
+      return;
+    }
+    const realRoot = realpathSync(CLIENT_ROOT);
+    const realFile = realpathSync(filePath);
+    const realRelative = relative(realRoot, realFile);
+    if (realRelative === ".." || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
+      response.writeHead(403).end();
+      return;
+    }
+    filePath = realFile;
+    response.writeHead(200, {
+      "content-type": contentTypes[extname(filePath)] ?? "application/octet-stream",
+      "cache-control": filePath === realpathSync(CLIENT_INDEX)
+        ? "no-cache" : "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+    });
+    if (request.method === "HEAD") {
+      response.end();
+      return;
+    }
+    const stream = createReadStream(filePath);
+    stream.on("error", (error) => {
+      console.error(`BLOCKSTRIKE static asset read failed (${pathname}):`, error);
+      if (response.destroyed) return;
+      if (!response.headersSent) {
+        const status = "code" in error && error.code === "ENOENT" ? 404 : 500;
+        response.writeHead(status, { "x-content-type-options": "nosniff" }).end(status === 404 ? "Not found" : "Unable to serve file");
+      } else {
+        response.destroy(error);
+      }
+    });
+    response.on("close", () => {
+      if (!stream.closed) stream.destroy();
+    });
+    stream.pipe(response);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      response.writeHead(404, { "x-content-type-options": "nosniff" }).end("Not found");
+      return;
+    }
+    console.error(`BLOCKSTRIKE static request failed (${pathname}):`, error);
+    if (!response.headersSent) writeJson(response, 500, { error: "Unable to serve the requested file." });
+    else response.destroy(error instanceof Error ? error : undefined);
   }
-  if (!existsSync(filePath)) {
-    writeJson(response, 503, { error: "Client build not found. Run npm run build first." });
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": contentTypes[extname(filePath)] ?? "application/octet-stream",
-    "cache-control": filePath.endsWith("index.html") ? "no-cache" : "public, max-age=31536000, immutable",
-    "x-content-type-options": "nosniff",
-    "referrer-policy": "strict-origin-when-cross-origin",
-  });
-  if (request.method === "HEAD") {
-    response.end();
-    return;
-  }
-  createReadStream(filePath).pipe(response);
 }
 
 const server = createServer((request, response) => {
-  if (!applyCors(request, response)) return;
-  if (request.method === "OPTIONS") {
-    response.writeHead(204, { allow: "GET, HEAD, OPTIONS" }).end();
-    return;
+  response.on("error", (error) => console.warn("BLOCKSTRIKE HTTP response failed.", error));
+  try {
+    if (!applyCors(request, response)) return;
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, { allow: "GET, HEAD, OPTIONS" }).end();
+      return;
+    }
+    const pathname = request.url?.split("?")[0] ?? "/";
+    if (pathname === "/health") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        response.writeHead(405, { allow: "GET, HEAD, OPTIONS" }).end();
+        return;
+      }
+      const body = JSON.stringify({
+        ok: true, rooms: rooms.size,
+        players: [...rooms].reduce((total, room) => total + room.humanCount, 0),
+      });
+      response.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      response.end(request.method === "HEAD" ? undefined : body);
+      return;
+    }
+    if (pathname === "/ws") {
+      response.writeHead(426, { upgrade: "websocket", "content-type": "text/plain; charset=utf-8" })
+        .end("WebSocket upgrade required.");
+      return;
+    }
+    if (!SERVE_CLIENT) {
+      writeJson(response, 503, { error: "The BLOCKSTRIKE frontend is deployed separately." });
+      return;
+    }
+    serveStatic(request, response);
+  } catch (error) {
+    console.error("BLOCKSTRIKE HTTP request handler failed:", error);
+    if (!response.headersSent) writeJson(response, 500, { error: "Internal server error." });
+    else response.destroy(error instanceof Error ? error : undefined);
   }
-  if (request.url?.split("?")[0] === "/health") {
-    writeJson(response, 200, { ok: true, rooms: rooms.size, players: [...rooms].reduce((total, room) => total + room.humanCount, 0) });
-    return;
-  }
-  if (!SERVE_CLIENT) {
-    writeJson(response, 503, { error: "The BLOCKSTRIKE frontend is deployed separately." });
-    return;
-  }
-  serveStatic(request, response);
 });
 
 const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 2048 });
 
 server.on("upgrade", (request, socket, head) => {
   try {
+    if (shuttingDown) {
+      rejectUpgrade(socket, 503, "Server is shutting down.");
+      return;
+    }
+    if (connections.size >= MAX_ACTIVE_CONNECTIONS) {
+      rejectUpgrade(socket, 503, "Server is at capacity. Try again shortly.");
+      return;
+    }
     const url = new URL(request.url ?? "/", "http://localhost");
     if (url.pathname !== "/ws") {
       rejectUpgrade(socket, 404, "WebSocket endpoint not found.");
@@ -178,97 +277,124 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 websocketServer.on("connection", (socket, request) => {
-  const requestUrl = new URL(request.url ?? "/", "http://localhost");
-  const connection = {
-    room: null as GameRoom | null,
-    playerId: null as string | null,
-    requestedRoomCode: requestUrl.searchParams.get("room"),
-    windowStartedAt: Date.now(),
-    messageCount: 0,
-    lastPongAt: Date.now(),
-  };
-  connections.set(socket, connection);
-  socket.on("pong", () => {
-    connection.lastPongAt = Date.now();
-  });
-  socket.on("message", (data, isBinary) => {
-    const now = Date.now();
-    if (now - connection.windowStartedAt >= 1_000) {
-      connection.windowStartedAt = now;
-      connection.messageCount = 0;
-    }
-    connection.messageCount++;
-    if (connection.messageCount > 120) {
-      socket.close(1008, "Message rate exceeded");
-      return;
-    }
-    const rawData = Array.isArray(data) ? Buffer.concat(data)
-      : Buffer.isBuffer(data) ? data : Buffer.from(new Uint8Array(data));
-    if (isBinary || rawData.byteLength > 2_048) {
-      sendError(socket, "Message must be JSON and no larger than 2048 bytes.");
-      return;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawData.toString("utf8"));
-    } catch {
-      sendError(socket, "Malformed JSON.");
-      return;
-    }
-    const message = validateMessage(parsed);
-    if (!message) {
-      sendError(socket, "Invalid message schema.");
-      return;
-    }
-    if (message.type === "join") {
-      if (connection.room || connection.playerId) {
-        sendError(socket, "This connection has already joined.");
-        return;
-      }
-      let room: GameRoom;
-      if (connection.requestedRoomCode) {
-        room = [...rooms].find((candidate) => candidate.isPrivate
-          && candidate.roomCode === connection.requestedRoomCode)
-          ?? createRoom(connection.requestedRoomCode);
-        if (room.isFull) {
-          sendError(socket, "Room is full");
+  try {
+    const requestUrl = new URL(request.url ?? "/", "http://localhost");
+    const connection = {
+      room: null as GameRoom | null,
+      playerId: null as string | null,
+      requestedRoomCode: requestUrl.searchParams.get("room"),
+      windowStartedAt: Date.now(),
+      messageCount: 0,
+      lastPongAt: Date.now(),
+    };
+    connections.set(socket, connection);
+    socket.on("pong", () => {
+      connection.lastPongAt = Date.now();
+    });
+    socket.on("message", (data, isBinary) => {
+      try {
+        const now = Date.now();
+        if (now - connection.windowStartedAt >= 1_000) {
+          connection.windowStartedAt = now;
+          connection.messageCount = 0;
+        }
+        connection.messageCount++;
+        if (connection.messageCount > 120) {
+          socket.close(1008, "Message rate exceeded");
           return;
         }
-      } else {
-        room = [...rooms].find((candidate) => !candidate.isPrivate
-          && candidate.roomCode === null && !candidate.isFull)
-          ?? createRoom();
-      }
-      const guest = `Guest_${Math.floor(1_000 + Math.random() * 9_000)}`;
-      const fallbackName = uniqueGuestName(guest);
-      let name = sanitizeName(message.name, fallbackName);
-      if (/^Guest_\d{4}$/.test(name)) name = uniqueGuestName(name);
-      try {
-        const player = room.join(socket, name, message.classId);
-        connection.room = room;
-        connection.playerId = player.id;
+        const rawData = Array.isArray(data) ? Buffer.concat(data)
+          : Buffer.isBuffer(data) ? data : Buffer.from(new Uint8Array(data));
+        if (isBinary || rawData.byteLength > 2_048) {
+          sendError(socket, "Message must be JSON and no larger than 2048 bytes.");
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawData.toString("utf8"));
+        } catch {
+          sendError(socket, "Malformed JSON.");
+          return;
+        }
+        const message = validateMessage(parsed);
+        if (!message) {
+          sendError(socket, "Invalid message schema.");
+          return;
+        }
+        if (message.type === "join") {
+          if (connection.room || connection.playerId) {
+            sendError(socket, "This connection has already joined.");
+            return;
+          }
+          let room: GameRoom;
+          if (connection.requestedRoomCode) {
+            room = [...rooms].find((candidate) => candidate.isPrivate
+              && candidate.roomCode === connection.requestedRoomCode)
+              ?? createRoom(connection.requestedRoomCode);
+            if (room.isFull) {
+              sendError(socket, "Room is full");
+              return;
+            }
+          } else {
+            room = [...rooms].find((candidate) => !candidate.isPrivate
+              && candidate.roomCode === null && !candidate.isFull)
+              ?? createRoom();
+          }
+          connection.room = room;
+          try {
+            const guest = `Guest_${Math.floor(1_000 + Math.random() * 9_000)}`;
+            const fallbackName = uniqueGuestName(guest);
+            let name = sanitizeName(message.name, fallbackName);
+            if (/^Guest_\d{4}$/.test(name)) name = uniqueGuestName(name);
+            const player = room.join(socket, name, message.classId);
+            connection.playerId = player.id;
+          } catch (error) {
+            if (room.humanCount === 0) {
+              room.dispose();
+              rooms.delete(room);
+              connection.room = null;
+            }
+            sendError(socket, error instanceof Error ? error.message : "Unable to join a match.");
+          }
+          return;
+        }
+        if (!connection.room || !connection.playerId) {
+          sendError(socket, "Join a match before sending gameplay messages.");
+          return;
+        }
+        connection.room.receive(connection.playerId, message);
       } catch (error) {
-        sendError(socket, error instanceof Error ? error.message : "Unable to join a match.");
+        console.error("BLOCKSTRIKE WebSocket message dispatch failed:", error);
+        sendError(socket, "The server could not process this message.");
       }
-      return;
-    }
-    if (!connection.room || !connection.playerId) {
-      sendError(socket, "Join a match before sending gameplay messages.");
-      return;
-    }
-    connection.room.receive(connection.playerId, message);
-  });
-  socket.on("close", () => {
-    connection.room?.removeSocket(socket);
-    connections.delete(socket);
-  });
-  socket.on("error", () => {
-    connection.room?.removeSocket(socket);
-    connections.delete(socket);
-  });
+    });
+    socket.on("close", () => {
+      try {
+        connection.room?.removeSocket(socket);
+      } catch (error) {
+        console.error("BLOCKSTRIKE disconnect cleanup failed:", error);
+      } finally {
+        connections.delete(socket);
+      }
+    });
+    socket.on("error", (error) => {
+      console.warn("BLOCKSTRIKE WebSocket connection error:", error);
+      try {
+        connection.room?.removeSocket(socket);
+      } catch (cleanupError) {
+        console.error("BLOCKSTRIKE socket-error cleanup failed:", cleanupError);
+      } finally {
+        connections.delete(socket);
+      }
+    });
+  } catch (error) {
+    console.error("BLOCKSTRIKE WebSocket connection setup failed:", error);
+    socket.terminate();
+  }
 });
 
 function createRoom(roomCode: string | null = null): GameRoom {
+  if (rooms.size >= MAX_ACTIVE_ROOMS) throw new Error("The server is at room capacity. Try again shortly.");
   const room = new GameRoom((emptyRoom) => rooms.delete(emptyRoom), roomCode);
   rooms.add(room);
   return room;
@@ -346,11 +472,16 @@ function wrapNumber(value: number): number {
 const heartbeat = setInterval(() => {
   const now = Date.now();
   for (const [socket, connection] of connections) {
-    if (now - connection.lastPongAt > 30_000) {
+    try {
+      if (now - connection.lastPongAt > 30_000) {
+        socket.terminate();
+        continue;
+      }
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    } catch (error) {
+      console.warn("BLOCKSTRIKE WebSocket heartbeat failed; terminating the connection.", error);
       socket.terminate();
-      continue;
     }
-    if (socket.readyState === WebSocket.OPEN) socket.ping();
   }
 }, 10_000);
 
@@ -383,7 +514,10 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`Listening on 0.0.0.0:${actualPort}`);
 });
 
-function shutdown(): void {
+let shutdownExitCode = 0;
+
+function shutdown(exitCode = 0): void {
+  if (exitCode === 1) shutdownExitCode = 1;
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(heartbeat);
@@ -403,8 +537,16 @@ function shutdown(): void {
 function closeHttpServer(): void {
   if (httpServerClosing) return;
   httpServerClosing = true;
-  server.close(() => process.exit(0));
+  server.close(() => process.exit(shutdownExitCode));
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => shutdown());
+process.on("SIGTERM", () => shutdown());
+process.on("uncaughtException", (error) => {
+  console.error("BLOCKSTRIKE uncaught exception; shutting down safely.", error);
+  shutdown(1);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("BLOCKSTRIKE unhandled rejection; shutting down safely.", reason);
+  shutdown(1);
+});

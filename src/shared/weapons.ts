@@ -30,18 +30,21 @@ export const WEAPONS: Record<ClassId, WeaponDefinition> = {
   },
   hunter: {
     id: "hunter", className: "HUNTER", weaponName: "LONGSHOT",
-    maxHealth: 60, speed: 1.05, magazine: 4, reloadMs: 1800,
+    maxHealth: 75, speed: 1.05, magazine: 4, reloadMs: 1800,
     fireIntervalMs: 880, automatic: false, bodyDamage: 72, headDamage: 120,
-    firstShotSpread: 0.012, maxHipSpread: 0.012, maxAdsSpread: 0,
+    firstShotSpread: 0, maxHipSpread: 0.012, maxAdsSpread: 0,
     bloomPerShot: 0, adsFov: 32, recoil: 0.09,
   },
   runner: {
     id: "runner", className: "RUN N GUN", weaponName: "VOLT SMG",
-    maxHealth: 90, speed: 1.12, magazine: 35, reloadMs: 1200,
+    maxHealth: 95, speed: 1.12, magazine: 35, reloadMs: 1200,
     fireIntervalMs: 75, automatic: true, bodyDamage: 20, headDamage: 33,
     firstShotSpread: 0.004, maxHipSpread: 0.012, maxAdsSpread: 0.002,
     bloomPerShot: 0.002, adsFov: 64, recoil: 0.012,
   },
 };
+
+// Knife stats — reach 3.0 units, +20% speed boost applied in physics (speed 1.2 in stepPlayerPhysics).
+export const KNIFE_REACH = 3.0;
 
 export const CLASS_ORDER: ClassId[] = ["triggerman", "hunter", "runner"];
