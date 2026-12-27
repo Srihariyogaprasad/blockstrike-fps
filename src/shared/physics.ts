@@ -1,6 +1,6 @@
-import { ARENA_BLOCKS } from "./map";
+import { ARENA_BLOCKS, JUMP_PADS, LADDER_ZONES } from "./map";
 import {
-  clamp, CROUCH_HEIGHT, FIXED_DT, HEAD_HEIGHT, HEAD_WIDTH, MAX_HORIZONTAL_SPEED, PLAYER_DEPTH, PLAYER_WIDTH,
+  clamp, CROUCH_HEIGHT, FIXED_DT, HEAD_HEIGHT, HEAD_WIDTH, LADDER_CLIMB_SPEED, MAX_HORIZONTAL_SPEED, PLAYER_DEPTH, PLAYER_WIDTH,
   STAND_HEIGHT, STEP_HEIGHT, HUMAN_BODY_EXTRA_XZ, HUMAN_BODY_EXTRA_Y, HUMAN_HEAD_EXTRA_XZ, HUMAN_HEAD_EXTRA_Y,
   type AABB, type InputPacket, type PhysicsState, type Vec3, type WeaponSlot,
   wrapYaw,
@@ -94,7 +94,7 @@ export function stepPlayerPhysics(
   classId: keyof typeof WEAPONS,
   dt = FIXED_DT,
   weaponSlot: WeaponSlot = "primary",
-): void {
+): { jumpedPadId: string | null } {
   if (!state.position || !state.velocity) {
     state.position = { x: 0, y: 0, z: 0 };
     state.velocity = { x: 0, y: 0, z: 0 };
@@ -115,7 +115,7 @@ export function stepPlayerPhysics(
   const yaw = wrapYaw(input.yaw);
   const moveF = Number.isFinite(input.moveF) ? input.moveF : 0;
   const moveR = Number.isFinite(input.moveR) ? input.moveR : 0;
-  if (frame === 0) return;
+  if (frame === 0) return { jumpedPadId: null };
   const previousGrounded = state.onGround;
   const wasSliding = state.isSliding;
   state.jumpBuffer = input.jump === true ? 0.1 : Math.max(0, state.jumpBuffer - frame);
@@ -156,7 +156,23 @@ export function stepPlayerPhysics(
     state.velocity.z *= Math.max(0, 1 - friction * frame);
   }
 
-  if (input.jump === true && (state.onGround || state.coyoteTime > 0)) {
+  // --- Ladder climbing check (smooth, zero snagging) ---
+  const ladder = LADDER_ZONES.find((zone) =>
+    state.position.x + HALF_W > zone.min.x && state.position.x - HALF_W < zone.max.x
+    && state.position.z + HALF_D > zone.min.z && state.position.z - HALF_D < zone.max.z
+    && state.position.y < zone.max.y && state.position.y + height > zone.min.y,
+  );
+  const climbing = Boolean(ladder && (forward > 0.1 || input.jump === true));
+  if (climbing && ladder) {
+    state.velocity.y = LADDER_CLIMB_SPEED;
+    state.onGround = false;
+    state.isSliding = false;
+    // Near the top of the ladder, gently push climber onto the deck ledge
+    if (state.position.y >= ladder.max.y - 0.55) {
+      state.velocity.x -= ladder.normal.x * 3.8;
+      state.velocity.z -= ladder.normal.z * 3.8;
+    }
+  } else if (input.jump === true && (state.onGround || state.coyoteTime > 0)) {
     state.velocity.y = wasSliding ? 8.2 : 7.2;
     if (wasSliding) {
       const speedNow = Math.hypot(state.velocity.x, state.velocity.z);
@@ -185,8 +201,28 @@ export function stepPlayerPhysics(
 
   tryStep(state.position, "x", state.velocity.x * frame, height);
   tryStep(state.position, "z", state.velocity.z * frame, height);
-  state.velocity.y -= 20 * frame;
+  if (!climbing) {
+    state.velocity.y -= 20 * frame;
+  }
   verticalMove(state, state.velocity.y * frame, height);
+
+  // --- Glowing Jump Pads (authoritative launch) ---
+  let jumpedPadId: string | null = null;
+  if (state.velocity.y <= 4.0) {
+    for (const pad of JUMP_PADS) {
+      const dy = state.position.y - pad.y;
+      if (dy >= -0.2 && dy <= 0.65 && Math.hypot(state.position.x - pad.x, state.position.z - pad.z) <= pad.radius) {
+        state.velocity.y = pad.launchVy;
+        state.velocity.x += pad.boostX;
+        state.velocity.z += pad.boostZ;
+        state.onGround = false;
+        state.isSliding = false;
+        state.coyoteTime = 0;
+        jumpedPadId = pad.id;
+        break;
+      }
+    }
+  }
 
   if (!previousGrounded && state.onGround) {
     state.coyoteTime = 0.08;
@@ -196,6 +232,7 @@ export function stepPlayerPhysics(
       state.slideTime = 0.55;
     }
   }
+  return { jumpedPadId };
 }
 
 export function rayAabb(origin: Vec3, direction: Vec3, box: AABB, maxDistance = 200): number | null {

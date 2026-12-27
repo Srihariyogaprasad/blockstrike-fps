@@ -1,9 +1,9 @@
 import { stepPlayerPhysics } from "../shared/physics";
-import { clamp, isValidRoomCode, type ClassId, type InputPacket, type PhysicsState, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
+import { clamp, isValidRoomCode, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type RtcSignalMessage, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
 import type { InputSnapshot } from "./input";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
-const REMOTE_RENDER_DELAY_MS = 100;
+const REMOTE_RENDER_DELAY_MS = 85;
 const MAX_PENDING_INPUTS = 18;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -29,8 +29,8 @@ function isWeaponSlot(value: unknown): value is WeaponSlot {
 function isPublicPlayer(value: unknown): value is PublicPlayer {
   if (!isRecord(value)) return false;
   const numberFields = ["yaw", "pitch", "health", "maxHealth", "score", "kills", "deaths",
-    "headshots", "streak", "ammo", "reloadProgress", "deadUntil", "ping"];
-  const booleanFields = ["reloading", "alive", "onGround", "crouching", "isSliding", "spawnShield", "bot"];
+    "headshots", "streak", "ammo", "reloadProgress", "grenades", "grenadeRechargeProgress", "deadUntil", "ping"];
+  const booleanFields = ["reloading", "alive", "onGround", "crouching", "isSliding", "spawnShield", "bot", "speaking"];
   return typeof value.id === "string" && typeof value.name === "string" && value.name.length <= 64
     && isClassId(value.classId) && isVec3(value.position) && isVec3(value.velocity)
     && isWeaponSlot(value.weaponSlot)
@@ -39,8 +39,18 @@ function isPublicPlayer(value: unknown): value is PublicPlayer {
     && typeof value.lastKiller === "string" && typeof value.lastWeapon === "string";
 }
 
+function isPublicGrenade(value: unknown): value is PublicGrenade {
+  return isRecord(value) && typeof value.id === "string" && typeof value.ownerId === "string"
+    && isVec3(value.position) && isVec3(value.velocity)
+    && isFiniteNumber(value.fuseEndsAt) && isFiniteNumber(value.thrownAt);
+}
+
+function isGrenadeList(value: unknown): value is PublicGrenade[] {
+  return Array.isArray(value) && value.length <= 24 && value.every(isPublicGrenade);
+}
+
 function isPlayerList(value: unknown): value is PublicPlayer[] {
-  return Array.isArray(value) && value.length <= 10 && value.every(isPublicPlayer);
+  return Array.isArray(value) && value.length <= 12 && value.every(isPublicPlayer);
 }
 
 function isServerMessage(value: unknown): value is ServerMessage {
@@ -49,10 +59,12 @@ function isServerMessage(value: unknown): value is ServerMessage {
     case "joined":
       return typeof value.id === "string" && typeof value.name === "string"
         && (value.roomCode === null || isValidRoomCode(value.roomCode))
-        && isPlayerList(value.players) && (value.phase === "PLAYING" || value.phase === "ENDED")
+        && isPlayerList(value.players) && isGrenadeList(value.grenades)
+        && (value.phase === "PLAYING" || value.phase === "ENDED")
         && isFiniteNumber(value.timeLeft) && isFiniteNumber(value.serverTime);
     case "snapshot":
-      return isPlayerList(value.players) && (value.phase === "PLAYING" || value.phase === "ENDED")
+      return isPlayerList(value.players) && isGrenadeList(value.grenades)
+        && (value.phase === "PLAYING" || value.phase === "ENDED")
         && isFiniteNumber(value.timeLeft) && Number.isSafeInteger(value.lastProcessedSeq)
         && isFiniteNumber(value.serverTime);
     case "playerJoined":
@@ -67,13 +79,18 @@ function isServerMessage(value: unknown): value is ServerMessage {
         && typeof value.headshot === "boolean" && (value.blocked === null || value.blocked === "shield")
         && typeof value.isKill === "boolean"
         && (value.remainingHp === null || isFiniteNumber(value.remainingHp));
+    case "explosion":
+      return typeof value.id === "string" && typeof value.ownerId === "string"
+        && isVec3(value.position) && isFiniteNumber(value.radius);
     case "hit":
       return typeof value.headshot === "boolean" && isFiniteNumber(value.damage)
-        && isWeaponSlot(value.weaponSlot) && (value.blocked === null || value.blocked === "shield")
+        && (isWeaponSlot(value.weaponSlot) || value.weaponSlot === "grenade")
+        && (value.blocked === null || value.blocked === "shield")
         && typeof value.isKill === "boolean";
     case "damage":
       return isFiniteNumber(value.damage) && typeof value.headshot === "boolean"
-        && isVec3(value.source) && isVec3(value.hitPoint) && isWeaponSlot(value.weaponSlot);
+        && isVec3(value.source) && isVec3(value.hitPoint)
+        && (isWeaponSlot(value.weaponSlot) || value.weaponSlot === "grenade");
     case "ammo":
       return isFiniteNumber(value.ammo) && typeof value.reloading === "boolean"
         && isFiniteNumber(value.reloadProgress);
@@ -91,6 +108,14 @@ function isServerMessage(value: unknown): value is ServerMessage {
       return Number.isSafeInteger(value.id) && isFiniteNumber(value.serverTime);
     case "pong":
       return isFiniteNumber(value.t) && isFiniteNumber(value.serverTime);
+    case "rtc-offer":
+      return typeof value.fromId === "string" && typeof value.sdp === "string";
+    case "rtc-answer":
+      return typeof value.fromId === "string" && typeof value.sdp === "string";
+    case "rtc-ice":
+      return typeof value.fromId === "string" && typeof value.candidate === "string";
+    case "rtc-state":
+      return typeof value.fromId === "string" && typeof value.speaking === "boolean" && typeof value.muted === "boolean";
     case "error":
       return typeof value.message === "string" && value.message.length <= 512;
     default:
@@ -123,13 +148,18 @@ export class NetworkClient {
   private sequence = 0;
   private pendingInputs: InputPacket[] = [];
   private prediction: PhysicsState | null = null;
+  private prevPredictedPos: Vec3 | null = null;
+  private currPredictedPos: Vec3 | null = null;
+  private reconcileError: Vec3 = { x: 0, y: 0, z: 0 };
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private reconnectAttempts = 0;
   private stopped = false;
   private playerList: PublicPlayer[] = [];
+  private grenadeList: PublicGrenade[] = [];
   private serverTimeOffset = 0;
   private hasServerTimeOffset = false;
+  private jumpPadTriggeredAt = 0;
 
   constructor(
     private readonly onMessage: (message: ServerMessage) => void,
@@ -149,6 +179,10 @@ export class NetworkClient {
     return this.playerList;
   }
 
+  get grenades(): PublicGrenade[] {
+    return this.grenadeList;
+  }
+
   get estimatedServerTime(): number {
     return Date.now() + this.serverTimeOffset;
   }
@@ -158,7 +192,40 @@ export class NetworkClient {
   }
 
   get predictedPosition(): { x: number; y: number; z: number } | null {
-    return this.prediction ? { ...this.prediction.position } : null;
+    return this.prediction ? {
+      x: this.prediction.position.x + this.reconcileError.x,
+      y: this.prediction.position.y + this.reconcileError.y,
+      z: this.prediction.position.z + this.reconcileError.z,
+    } : null;
+  }
+
+  getInterpolatedPosition(alpha: number, frameDelta: number): Vec3 | null {
+    if (!this.currPredictedPos) return null;
+    const t = clamp(alpha, 0, 1);
+    const prev = this.prevPredictedPos ?? this.currPredictedPos;
+    // Exponentially decay small reconciliation offset over ~120ms for zero micro-snaps
+    const decay = Math.exp(-Math.min(frameDelta, 0.05) / 0.12);
+    this.reconcileError.x *= decay;
+    this.reconcileError.y *= decay;
+    this.reconcileError.z *= decay;
+    if (Math.hypot(this.reconcileError.x, this.reconcileError.y, this.reconcileError.z) < 0.002) {
+      this.reconcileError.x = 0;
+      this.reconcileError.y = 0;
+      this.reconcileError.z = 0;
+    }
+    return {
+      x: prev.x + (this.currPredictedPos.x - prev.x) * t + this.reconcileError.x,
+      y: prev.y + (this.currPredictedPos.y - prev.y) * t + this.reconcileError.y,
+      z: prev.z + (this.currPredictedPos.z - prev.z) * t + this.reconcileError.z,
+    };
+  }
+
+  consumeJumpPadEvent(): boolean {
+    if (this.jumpPadTriggeredAt > 0) {
+      this.jumpPadTriggeredAt = 0;
+      return true;
+    }
+    return false;
   }
 
   get selectedClass(): ClassId {
@@ -191,12 +258,25 @@ export class NetworkClient {
     const packet: InputPacket = { type: "input", seq: ++this.sequence, ...input };
     this.pendingInputs.push(packet);
     if (this.pendingInputs.length > MAX_PENDING_INPUTS) this.pendingInputs.shift();
-    if (this.prediction) stepPlayerPhysics(this.prediction, packet, this.activeClassId, undefined, this.activeWeaponSlot);
+    if (this.prediction) {
+      this.prevPredictedPos = { ...this.prediction.position };
+      const step = stepPlayerPhysics(this.prediction, packet, this.activeClassId, undefined, this.activeWeaponSlot);
+      if (step.jumpedPadId) this.jumpPadTriggeredAt = performance.now();
+      this.currPredictedPos = { ...this.prediction.position };
+    }
     this.send(packet);
   }
 
   shoot(yaw: number, pitch: number, ads: boolean): void {
     this.send({ type: "shoot", yaw, pitch, ads, renderServerTime: this.renderServerTime });
+  }
+
+  throwGrenade(yaw: number, pitch: number): void {
+    this.send({ type: "grenade", yaw, pitch });
+  }
+
+  sendRtcSignal(message: RtcSignalMessage): void {
+    this.send(message);
   }
 
   toggleWeapon(): void {
@@ -286,9 +366,13 @@ export class NetworkClient {
         this.observeServerTime(message.serverTime);
         this.playerId = message.id;
         this.playerList = message.players;
+        this.grenadeList = message.grenades;
         const local = message.players.find((player) => player.id === this.playerId);
         if (local) {
           this.prediction = makePhysics(local);
+          this.prevPredictedPos = { ...local.position };
+          this.currPredictedPos = { ...local.position };
+          this.reconcileError = { x: 0, y: 0, z: 0 };
           this.activeClassId = local.classId;
           this.activeWeaponSlot = local.weaponSlot;
         }
@@ -296,6 +380,7 @@ export class NetworkClient {
         this.sequence = 0;
       } else if (message.type === "snapshot") {
         this.playerList = message.players;
+        this.grenadeList = message.grenades;
         const local = message.players.find((player) => player.id === this.playerId);
         this.observeServerTime(message.serverTime, local?.ping ?? 0);
         this.reconcile(message);
@@ -323,8 +408,12 @@ export class NetworkClient {
       if (this.socket !== socket) return;
       this.playerId = null;
       this.prediction = null;
+      this.prevPredictedPos = null;
+      this.currPredictedPos = null;
+      this.reconcileError = { x: 0, y: 0, z: 0 };
       this.activeWeaponSlot = "primary";
       this.playerList = [];
+      this.grenadeList = [];
       this.pendingInputs = [];
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
       if (!this.stopped) {
@@ -344,25 +433,44 @@ export class NetworkClient {
     const authoritative = makePhysics(local);
     if (!this.prediction) {
       this.prediction = authoritative;
+      this.prevPredictedPos = { ...authoritative.position };
+      this.currPredictedPos = { ...authoritative.position };
+      this.reconcileError = { x: 0, y: 0, z: 0 };
     } else {
-      const error = {
-        x: this.prediction.position.x - authoritative.position.x,
-        y: this.prediction.position.y - authoritative.position.y,
-        z: this.prediction.position.z - authoritative.position.z,
+      const visualPos = {
+        x: this.prediction.position.x + this.reconcileError.x,
+        y: this.prediction.position.y + this.reconcileError.y,
+        z: this.prediction.position.z + this.reconcileError.z,
       };
-      const distance = Math.hypot(error.x, error.y, error.z);
-      if (distance > 0.25) {
-        this.prediction = authoritative;
-      } else {
-        const blend = clamp(distance * 0.7, 0.08, 0.65);
-        this.prediction.position.x -= error.x * blend;
-        this.prediction.position.y -= error.y * blend;
-        this.prediction.position.z -= error.z * blend;
-        this.prediction.velocity = authoritative.velocity;
-        this.prediction.onGround = authoritative.onGround;
-        this.prediction.crouching = authoritative.crouching;
+      // Replay unacknowledged inputs on top of authoritative state
+      const replayed = makePhysics(local);
+      for (const input of this.pendingInputs) {
+        stepPlayerPhysics(replayed, input, this.activeClassId, undefined, this.activeWeaponSlot);
       }
+      const dx = visualPos.x - replayed.position.x;
+      const dy = visualPos.y - replayed.position.y;
+      const dz = visualPos.z - replayed.position.z;
+      const errorDist = Math.hypot(dx, dy, dz);
 
+      this.prediction = replayed;
+      this.currPredictedPos = { ...replayed.position };
+      if (!this.prevPredictedPos) this.prevPredictedPos = { ...replayed.position };
+
+      if (errorDist < 0.04) {
+        // Ignore tiny prediction differences (zero jitter)
+      } else if (errorDist <= 1.2) {
+        // Smoothly blend error out exponentially over ~120ms (zero micro-snaps)
+        this.reconcileError.x = dx;
+        this.reconcileError.y = dy;
+        this.reconcileError.z = dz;
+      } else {
+        // Hard-snap only on large errors (teleport / respawn / severe lag spike)
+        this.prevPredictedPos = { ...replayed.position };
+        this.reconcileError.x = 0;
+        this.reconcileError.y = 0;
+        this.reconcileError.z = 0;
+      }
+      return;
     }
     for (const input of this.pendingInputs) {
       stepPlayerPhysics(this.prediction, input, this.activeClassId, undefined, this.activeWeaponSlot);

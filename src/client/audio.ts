@@ -159,6 +159,41 @@ export class GameAudio {
     if (!sliding) this.noise(0.025, 0.022, 0, 1_000 + Math.random() * 700);
   }
 
+  jumpPad(): void {
+    this.ensureContext();
+    this.tone(170, 0.34, "sawtooth", 0.09, 680);
+    this.tone(340, 0.28, "triangle", 0.08, 1_020, 0.03);
+    this.noise(0.32, 0.075, 0, 4_200);
+  }
+
+  grenadeThrow(): void {
+    this.ensureContext();
+    this.tone(640, 0.055, "triangle", 0.07, 1_120);
+    this.noise(0.11, 0.06, 0.02, 2_800);
+    this.tone(240, 0.08, "sine", 0.06, 120, 0.03);
+  }
+
+  grenadeBeep(urgency = 0): void {
+    this.ensureContext();
+    const freq = 1_100 + Math.min(1, Math.max(0, urgency)) * 750;
+    this.tone(freq, 0.06, "square", 0.055, freq * 0.92);
+  }
+
+  explosion(distance = 0, pan = 0): void {
+    this.ensureContext();
+    const attenuation = Math.max(0.08, 1 - distance / 52) ** 1.4;
+    this.shotPan = Math.min(1, Math.max(-1, pan));
+    // Sub-bass boom
+    this.tone(92, 0.65, "sine", 0.38 * attenuation, 26);
+    this.tone(64, 0.85, "triangle", 0.26 * attenuation, 22, 0.02);
+    // Low/mid crackle roar
+    this.noise(0.55, 0.34 * attenuation, 0, 1_400);
+    this.noise(0.28, 0.28 * attenuation, 0.01, 4_600);
+    // Debris tail
+    this.noise(0.85, 0.14 * attenuation, 0.14, 780);
+    this.shotPan = 0;
+  }
+
   private updateMasterGain(): void {
     if (!this.master || !this.context) return;
     try {

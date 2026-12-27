@@ -1,5 +1,5 @@
 export const FIXED_DT = 1 / 60;
-export const SNAPSHOT_INTERVAL_MS = 50;
+export const SNAPSHOT_INTERVAL_MS = 40;
 export const MAX_PLAYERS = 8;
 export const PLAYER_WIDTH = 0.7;
 export const PLAYER_DEPTH = 0.7;
@@ -12,36 +12,77 @@ export const HEAD_WIDTH = 0.5;
 export const MAX_HORIZONTAL_SPEED = 18.5;
 export const STEP_HEIGHT = 0.5;
 export const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,6}$/;
+export const LADDER_CLIMB_SPEED = 6.5;
 
-// --- Combat balance constants (PART 1) ---
-// Bot tuning: bots are strictly weaker than humans.
-export const BOT_MAX_HP = 60;
-export const BOT_SPEED_MULTIPLIER = 0.68;
-// Bot hitbox forgiveness (only for target.isBot === true).
-export const BOT_BODY_EXTRA_XZ = 0.20;
-export const BOT_BODY_EXTRA_Y = 0.10;
-export const BOT_HEAD_EXTRA = 0.16;
+// --- Frag Grenade constants ---
+export const GRENADE_MAX_CARRIED = 2;
+export const GRENADE_START_COUNT = 1;
+export const GRENADE_RECHARGE_MS = 18_000;
+export const GRENADE_COOLDOWN_MS = 700;
+export const GRENADE_FUSE_MS = 2_200;
+export const GRENADE_BLAST_RADIUS = 8.5;
+export const GRENADE_MAX_DAMAGE = 105;
+export const GRENADE_MIN_DAMAGE = 20;
+export const GRENADE_RESTITUTION = 0.45;
+export const GRENADE_THROW_SPEED = 21;
+export const GRENADE_THROW_UP = 5.5;
+export const GRENADE_GRAVITY = 20;
+export const GRENADE_KILL_SCORE = 125;
+export const GRENADE_RADIUS = 0.16;
+export const BOT_GRENADE_COOLDOWN_MS = 18_000;
+
+// --- Combat balance constants (Equal & fair competitive tuning) ---
+// Bots share the same class HP pool, movement speed, and weapon damage rules as humans.
+export const BOT_SPEED_MULTIPLIER = 1.0;
+// Bot hitbox forgiveness (small & fair; human-vs-human stays strictly symmetrical).
+export const BOT_BODY_EXTRA_XZ = 0.08;
+export const BOT_BODY_EXTRA_Y = 0.05;
+export const BOT_HEAD_EXTRA = 0.06;
 // Human-vs-human fair competitive hitboxes (identical for both humans).
 export const HUMAN_BODY_EXTRA_XZ = 0.08;
 export const HUMAN_BODY_EXTRA_Y = 0.05;
 export const HUMAN_HEAD_EXTRA_XZ = 0.06;
 export const HUMAN_HEAD_EXTRA_Y = 0.04;
-// Bot threat behaviour timing.
-export const BOT_REACTION_MIN_MS = 450;
-export const BOT_REACTION_MAX_MS = 650;
-export const BOT_SPREAD_MIN_RAD = 0.065;
-export const BOT_SPREAD_MAX_RAD = 0.095;
+// Bot threat behaviour timing (human-like, fair).
+export const BOT_REACTION_MIN_MS = 320;
+export const BOT_REACTION_MAX_MS = 450;
+export const BOT_SPREAD_MIN_RAD = 0.04;
+export const BOT_SPREAD_MAX_RAD = 0.065;
 export const BOT_BURST_MIN = 2;
-export const BOT_BURST_MAX = 3;
-export const BOT_COVER_MIN_MS = 1_500;
-export const BOT_COVER_MAX_MS = 2_500;
-// Bot damage multiplier vs humans (capped per shot).
-export const BOT_DAMAGE_MULTIPLIER = 0.55;
-export const BOT_MAX_DAMAGE_PER_SHOT = 28;
+export const BOT_BURST_MAX = 4;
+export const BOT_COVER_MIN_MS = 1_100;
+export const BOT_COVER_MAX_MS = 1_900;
+// Equal damage multiplier (1.0 = identical weapons & damage rules for all players).
+export const BOT_DAMAGE_MULTIPLIER = 1.0;
+export const BOT_MAX_DAMAGE_PER_SHOT = 120;
 // Knives: reach 3.0 units, +20% speed (handled via KNIFE speed boost in physics).
 
 export type Vec3 = { x: number; y: number; z: number };
 export type AABB = { min: Vec3; max: Vec3; material: "floor" | "wall" | "cover" | "crate" | "platform" };
+export interface LadderZone {
+  id: string;
+  min: Vec3;
+  max: Vec3;
+  normal: Vec3; // outward normal facing climber
+}
+export interface JumpPad {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  launchVy: number;
+  boostX: number;
+  boostZ: number;
+}
+export interface PublicGrenade {
+  id: string;
+  ownerId: string;
+  position: Vec3;
+  velocity: Vec3;
+  fuseEndsAt: number;
+  thrownAt: number;
+}
 export type MatchPhase = "PLAYING" | "ENDED";
 export type ClassId = "triggerman" | "hunter" | "runner";
 export type WeaponSlot = "primary" | "knife";
@@ -66,15 +107,29 @@ export interface ShootPacket {
   ads: boolean;
 }
 
+export interface GrenadePacket {
+  type: "grenade";
+  yaw: number;
+  pitch: number;
+}
+
+export type RtcSignalMessage =
+  | { type: "rtc-offer"; targetId: string; sdp: string }
+  | { type: "rtc-answer"; targetId: string; sdp: string }
+  | { type: "rtc-ice"; targetId: string; candidate: string }
+  | { type: "rtc-state"; speaking: boolean; muted: boolean };
+
 export type ClientMessage =
   | { type: "join"; name: string; classId: ClassId }
   | InputPacket
   | ShootPacket
+  | GrenadePacket
   | { type: "weapon"; slot: WeaponSlot }
   | { type: "reload" }
   | { type: "class"; classId: ClassId }
   | { type: "ping"; t: number }
-  | { type: "pong"; id: number };
+  | { type: "pong"; id: number }
+  | RtcSignalMessage;
 
 export interface PhysicsState {
   position: Vec3;
@@ -110,6 +165,9 @@ export interface PlayerState {
   lastKnifeAt: number;
   lastShotAt: number;
   shotBloom: number;
+  grenades: number;
+  grenadeRechargeAt: number;
+  lastGrenadeAt: number;
   lastDamageAt: number;
   spawnedAt: number;
   deadUntil: number;
@@ -134,6 +192,10 @@ export interface PlayerState {
   botBurstLeft: number;
   botCoverUntil: number;
   botPeekPauseUntil: number;
+  botNextGrenadeAt: number;
+  botTargetSeenSince: number;
+  speaking: boolean;
+  voiceMuted: boolean;
   lastKiller: string;
   lastWeapon: string;
   ads: boolean;
@@ -171,6 +233,8 @@ export interface PublicPlayer {
   weaponSlot: WeaponSlot;
   reloading: boolean;
   reloadProgress: number;
+  grenades: number;
+  grenadeRechargeProgress: number;
   alive: boolean;
   onGround: boolean;
   crouching: boolean;
@@ -181,6 +245,7 @@ export interface PublicPlayer {
   lastWeapon: string;
   ping: number;
   bot: boolean;
+  speaking: boolean;
 }
 
 export interface KillEvent {
@@ -195,8 +260,8 @@ export interface KillEvent {
 }
 
 export type ServerMessage =
-  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number; serverTime: number }
-  | { type: "snapshot"; players: PublicPlayer[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number }
+  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; serverTime: number }
+  | { type: "snapshot"; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number }
   | { type: "playerJoined"; player: PublicPlayer }
   | { type: "playerLeft"; id: string }
   | {
@@ -205,14 +270,19 @@ export type ServerMessage =
       classId: ClassId; weaponSlot: WeaponSlot; damage: number; headshot: boolean;
       blocked: "shield" | null; isKill: boolean; remainingHp: number | null;
     }
-  | { type: "hit"; headshot: boolean; damage: number; weaponSlot: WeaponSlot; blocked: "shield" | null; isKill: boolean }
-  | { type: "damage"; damage: number; headshot: boolean; source: Vec3; hitPoint: Vec3; weaponSlot: WeaponSlot }
+  | { type: "explosion"; id: string; ownerId: string; position: Vec3; radius: number }
+  | { type: "hit"; headshot: boolean; damage: number; weaponSlot: WeaponSlot | "grenade"; blocked: "shield" | null; isKill: boolean }
+  | { type: "damage"; damage: number; headshot: boolean; source: Vec3; hitPoint: Vec3; weaponSlot: WeaponSlot | "grenade" }
   | { type: "ammo"; ammo: number; reloading: boolean; reloadProgress: number }
   | { type: "kill"; event: KillEvent }
   | { type: "matchEnd"; podium: PublicPlayer[]; timeLeft: number }
   | { type: "matchStart"; timeLeft: number }
   | { type: "ping"; id: number; serverTime: number }
   | { type: "pong"; t: number; serverTime: number }
+  | { type: "rtc-offer"; fromId: string; sdp: string }
+  | { type: "rtc-answer"; fromId: string; sdp: string }
+  | { type: "rtc-ice"; fromId: string; candidate: string }
+  | { type: "rtc-state"; fromId: string; speaking: boolean; muted: boolean }
   | { type: "error"; message: string };
 
 export const clamp = (value: number, min: number, max: number): number =>

@@ -240,7 +240,7 @@ const server = createServer((request, response) => {
   }
 });
 
-const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 2048 });
+const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 10_240 });
 
 server.on("upgrade", (request, socket, head) => {
   try {
@@ -305,8 +305,8 @@ websocketServer.on("connection", (socket, request) => {
         }
         const rawData = Array.isArray(data) ? Buffer.concat(data)
           : Buffer.isBuffer(data) ? data : Buffer.from(new Uint8Array(data));
-        if (isBinary || rawData.byteLength > 2_048) {
-          sendError(socket, "Message must be JSON and no larger than 2048 bytes.");
+        if (isBinary || rawData.byteLength > 10_240) {
+          sendError(socket, "Message must be JSON and within size limits.");
           return;
         }
         let parsed: unknown;
@@ -319,6 +319,12 @@ websocketServer.on("connection", (socket, request) => {
         const message = validateMessage(parsed);
         if (!message) {
           sendError(socket, "Invalid message schema.");
+          return;
+        }
+        const isRtc = message.type === "rtc-offer" || message.type === "rtc-answer"
+          || message.type === "rtc-ice" || message.type === "rtc-state";
+        if (!isRtc && rawData.byteLength > 2_048) {
+          sendError(socket, "Gameplay message must be no larger than 2048 bytes.");
           return;
         }
         if (message.type === "join") {
@@ -439,6 +445,32 @@ function validateMessage(value: unknown): ClientMessage | null {
         pitch: clampNumber(message.pitch, -1.55, 1.55),
         renderServerTime: message.renderServerTime, ads: message.ads,
       };
+    case "grenade":
+      if (keys !== "pitch,type,yaw" || !finite(message.yaw) || !finite(message.pitch)) return null;
+      return {
+        type: "grenade",
+        yaw: wrapNumber(message.yaw),
+        pitch: clampNumber(message.pitch, -1.55, 1.55),
+      };
+    case "rtc-offer":
+      if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
+        || message.targetId.length === 0 || message.targetId.length > 64
+        || typeof message.sdp !== "string" || message.sdp.length > 8_192) return null;
+      return { type: "rtc-offer", targetId: message.targetId, sdp: message.sdp };
+    case "rtc-answer":
+      if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
+        || message.targetId.length === 0 || message.targetId.length > 64
+        || typeof message.sdp !== "string" || message.sdp.length > 8_192) return null;
+      return { type: "rtc-answer", targetId: message.targetId, sdp: message.sdp };
+    case "rtc-ice":
+      if (keys !== "candidate,targetId,type" || typeof message.targetId !== "string"
+        || message.targetId.length === 0 || message.targetId.length > 64
+        || typeof message.candidate !== "string" || message.candidate.length > 2_048) return null;
+      return { type: "rtc-ice", targetId: message.targetId, candidate: message.candidate };
+    case "rtc-state":
+      if (keys !== "muted,speaking,type"
+        || typeof message.speaking !== "boolean" || typeof message.muted !== "boolean") return null;
+      return { type: "rtc-state", speaking: message.speaking, muted: message.muted };
     case "weapon":
       return keys === "slot,type" && (message.slot === "primary" || message.slot === "knife")
         ? { type: "weapon", slot: message.slot } : null;

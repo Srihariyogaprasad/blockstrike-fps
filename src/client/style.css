@@ -1239,3 +1239,196 @@ body:not(.touch-device) .private-waiting-banner { top: 106px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* --- v3 Modernization: Grenade HUD, Voice Controls, Speaking Indicators & Toasts --- */
+.feed-bomb-badge {
+  color: #ff8c5a;
+  font: 800 9px var(--mono);
+  letter-spacing: .04em;
+  text-shadow: 0 0 8px rgba(255, 110, 58, .55);
+}
+
+.voice-controls {
+  position: relative;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+}
+
+.mic-button, .speaker-button {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid rgba(235, 242, 240, .19);
+  background: var(--panel);
+  color: #bac5c2;
+  font: 8px var(--mono);
+  letter-spacing: .08em;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+
+.mic-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, .85);
+}
+
+.mic-status-dot.speaking {
+  animation: speak-pulse .65s ease-in-out infinite alternate;
+}
+
+.mic-button.active,
+.pause-voice-button.active,
+.touch-mic.active,
+.start-mic-button.active {
+  border-color: rgba(74, 222, 128, .75);
+  background: rgba(20, 83, 45, .75);
+  color: #86efac;
+  box-shadow: 0 0 10px rgba(74, 222, 128, .35);
+}
+
+.speaker-button.muted,
+.pause-voice-button.muted,
+.start-speaker-button.muted {
+  border-color: rgba(248, 113, 113, .6);
+  color: #fca5a5;
+}
+
+.pause-voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pause-voice-button {
+  min-width: 148px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid rgba(235, 242, 240, .28);
+  border-radius: 2px;
+  background: rgba(15, 22, 27, .85);
+  color: #d3ddda;
+  font: 700 11px var(--mono);
+  letter-spacing: .08em;
+  cursor: pointer;
+}
+
+.touch-mic {
+  border-color: rgba(112, 217, 215, .45);
+}
+
+.grenade-hud {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgba(235, 242, 240, .16);
+  background: rgba(10, 15, 19, .72);
+  transition: opacity .15s ease;
+}
+
+.grenade-hud.empty {
+  opacity: .55;
+}
+
+.grenade-ring {
+  --recharge: 0deg;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: conic-gradient(var(--amber) var(--recharge), rgba(255, 255, 255, .14) 0deg);
+}
+
+.grenade-icon {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: rgba(15, 22, 26, .92);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.grenade-count {
+  color: var(--ink);
+  font: 700 13px var(--mono);
+}
+
+.grenade-key {
+  padding: 1px 4px;
+  border: 1px solid rgba(235, 242, 240, .25);
+  color: var(--amber);
+  font: 700 8px var(--mono);
+}
+
+.touch-grenade.empty {
+  opacity: .5;
+}
+
+.touch-device .voice-controls {
+  display: none;
+}
+
+.touch-device .grenade-hud {
+  display: none;
+}
+
+.speaking-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 8px rgba(74, 222, 128, .9);
+  vertical-align: middle;
+  animation: speak-pulse .85s ease-in-out infinite alternate;
+}
+
+@keyframes speak-pulse {
+  from { transform: scale(.88); opacity: .75; }
+  to { transform: scale(1.15); opacity: 1; }
+}
+
+.toast-host {
+  position: fixed;
+  z-index: 9;
+  top: max(68px, calc(env(safe-area-inset-top) + 60px));
+  right: max(18px, env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.hud-toast {
+  padding: 7px 12px;
+  border: 1px solid rgba(240, 179, 76, .45);
+  background: rgba(10, 15, 19, .88);
+  color: var(--ink);
+  font: 10px var(--mono);
+  letter-spacing: .06em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+  animation: toast-fade 2.4s ease forwards;
+}
+
+@keyframes toast-fade {
+  0% { opacity: 0; transform: translateY(-6px); }
+  10% { opacity: 1; transform: translateY(0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-4px); }
+}

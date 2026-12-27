@@ -67,6 +67,9 @@ export class InputController {
       locked: () => void;
       jump: () => void;
       switchWeapon: () => void;
+      throwGrenade: () => void;
+      toggleVoice: () => void;
+      toggleSpeaker: () => void;
     },
     touchElements: TouchControlElements | null = null,
   ) {
@@ -213,6 +216,16 @@ export class InputController {
       else this.callbacks.unlocked();
       return;
     }
+    if (!event.repeat && event.code === "KeyV") {
+      event.preventDefault();
+      this.callbacks.toggleVoice();
+      return;
+    }
+    if (!event.repeat && event.code === "KeyB") {
+      event.preventDefault();
+      this.callbacks.toggleSpeaker();
+      return;
+    }
     if (!this.locked) return;
     if (event.code === "Space" || event.code === "Tab") event.preventDefault();
     if (event.code === "Tab") {
@@ -223,6 +236,11 @@ export class InputController {
     if (event.code === "KeyQ" || event.code === "KeyF") {
       event.preventDefault();
       this.callbacks.switchWeapon();
+      return;
+    }
+    if (event.code === "KeyG") {
+      event.preventDefault();
+      this.callbacks.throwGrenade();
       return;
     }
     if (event.code === "Space") this.callbacks.jump();
@@ -240,6 +258,8 @@ export class InputController {
 
   private mouseMove = (event: MouseEvent): void => {
     if (!this.locked) return;
+    // Ignore single absurd browser focus-transition movement spikes (> 300px)
+    if (Math.abs(event.movementX) > 300 || Math.abs(event.movementY) > 300) return;
     const aimScale = this.lookSensitivity * (this.rightMouseDown ? this.adsSensitivity : 1);
     this.yaw = wrapYaw(this.yaw - event.movementX * 0.002 * aimScale);
     this.pitch = clamp(this.pitch - event.movementY * 0.002 * aimScale, -1.55, 1.55);

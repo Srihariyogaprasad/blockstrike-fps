@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { ARENA_BLOCKS } from "../shared/map";
-import { CROUCH_EYE_Y, HEAD_HEIGHT, HEAD_WIDTH, STAND_EYE_Y, STAND_HEIGHT, type ClassId, type PublicPlayer, type Vec3 } from "../shared/types";
+import { ARENA_BLOCKS, JUMP_PADS, LADDER_ZONES } from "../shared/map";
+import { CROUCH_EYE_Y, HEAD_HEIGHT, HEAD_WIDTH, STAND_EYE_Y, STAND_HEIGHT, type ClassId, type PublicGrenade, type PublicPlayer, type Vec3 } from "../shared/types";
 import { rayAabb } from "../shared/physics";
 import { WEAPONS } from "../shared/weapons";
 import type { WeaponSlot } from "../shared/types";
@@ -23,6 +23,9 @@ interface Avatar {
   nameplate: THREE.Sprite;
   healthBar: THREE.Sprite;
   healthTexture: THREE.CanvasTexture;
+  speakingHalo: THREE.Mesh;
+  speakingHaloMaterial: THREE.MeshBasicMaterial;
+  hpLedMaterial: THREE.MeshBasicMaterial;
   shadow: THREE.Mesh;
   shield: THREE.LineSegments;
   shieldMaterial: THREE.LineBasicMaterial;
@@ -77,6 +80,24 @@ interface ShellCasing {
   mesh: THREE.Mesh;
   velocity: THREE.Vector3;
   expiresAt: number;
+}
+
+interface ExplosionEffect {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  ringMaterial: THREE.MeshBasicMaterial;
+  fireball: THREE.Mesh;
+  fireballMaterial: THREE.MeshBasicMaterial;
+  smoke: { mesh: THREE.Mesh; vel: THREE.Vector3; mat: THREE.MeshBasicMaterial }[];
+  startedAt: number;
+  duration: number;
+  radius: number;
+}
+
+interface GrenadeVisual {
+  group: THREE.Group;
+  ledMaterial: THREE.MeshBasicMaterial;
+  id: string;
 }
 
 interface LightingPreset {
@@ -410,6 +431,37 @@ export class GameRenderer {
   private readonly activeDecals: BulletDecal[] = [];
   private readonly decalPool: BulletDecal[] = [];
   private readonly shellCasings: ShellCasing[] = [];
+  private readonly explosions: ExplosionEffect[] = [];
+  private readonly grenadeVisuals = new Map<string, GrenadeVisual>();
+  private readonly grenadePool: GrenadeVisual[] = [];
+  private readonly jumpPadRings: { ring: THREE.Mesh; outer: THREE.Mesh; phase: number }[] = [];
+  private readonly scratchVecA = new THREE.Vector3();
+  private readonly scratchVecB = new THREE.Vector3();
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private ambientParticles: THREE.Points | null = null;
+  private jumpPadFovKick = 0;
+  private speakingIds: Set<string> = new Set();
+  private readonly floorBump = pixelTexture(64, 64, (context) => {
+    context.fillStyle = "#808080";
+    context.fillRect(0, 0, 64, 64);
+    for (let i = 0; i < 64; i += 8) {
+      context.fillStyle = "#626262";
+      context.fillRect(i, 0, 1, 64);
+      context.fillRect(0, i, 64, 1);
+    }
+    for (let i = 0; i < 120; i++) {
+      const shade = 110 + ((i * 29) % 45);
+      context.fillStyle = `rgb(${shade},${shade},${shade})`;
+      context.fillRect((i * 19) % 64, (i * 31) % 64, 2, 2);
+    }
+  }, 10, 10);
+  private readonly grenadeBodyGeometry = new THREE.CylinderGeometry(0.11, 0.11, 0.26, 8);
+  private readonly grenadeLedGeometry = new THREE.SphereGeometry(0.055, 6, 5);
+  private readonly grenadeBodyMaterial = new THREE.MeshStandardMaterial({
+    color: "#3f4c36", metalness: 0.45, roughness: 0.42,
+  });
   private readonly viewModel = new THREE.Group();
   private readonly viewModels = new Map<ClassId, THREE.Group>();
   private readonly knifeViewModel = new THREE.Group();
@@ -495,12 +547,12 @@ export class GameRenderer {
     this.renderer.domElement.addEventListener("webglcontextrestored", this.contextRestoredHandler);
     container.append(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 180);
+    this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 240);
     this.camera.rotation.order = "YXZ";
     this.scene.add(this.camera);
     try {
       this.scene.background = this.skyTexture;
-      this.scene.fog = new THREE.Fog("#aab8b5", 105, 245);
+      this.scene.fog = new THREE.Fog("#aab8b5", 120, 290);
     } catch (error) {
       this.logSetupError("sky dome and fog", error);
     }
@@ -560,6 +612,12 @@ export class GameRenderer {
       this.createEffectPools();
     } catch (error) {
       this.logSetupError("effect pools", error);
+    }
+    try {
+      this.createLaddersAndJumpPads();
+      this.createAmbientParticles();
+    } catch (error) {
+      this.logSetupError("ladders, jump pads, and ambience", error);
     }
     try {
       this.createViewModel();
@@ -626,6 +684,103 @@ export class GameRenderer {
     this.timeOfDay = timeOfDay;
     this.lastSkyUpdateAt = -Infinity;
     this.lastLightingUpdateAt = -Infinity;
+  }
+
+  setSpeakingIds(ids: Set<string>): void {
+    this.speakingIds = ids;
+  }
+
+  noteJumpPad(): void {
+    this.jumpPadFovKick = 12;
+  }
+
+  setGrenades(grenades: PublicGrenade[], now = Date.now()): void {
+    const activeIds = new Set<string>();
+    for (const g of grenades) {
+      activeIds.add(g.id);
+      let vis = this.grenadeVisuals.get(g.id);
+      if (!vis) {
+        vis = this.grenadePool.pop() ?? this.createGrenadeVisual();
+        vis.id = g.id;
+        vis.group.visible = true;
+        this.grenadeVisuals.set(g.id, vis);
+      }
+      vis.group.position.set(g.position.x, g.position.y, g.position.z);
+      const speed = Math.hypot(g.velocity.x, g.velocity.y, g.velocity.z);
+      if (speed > 0.35) {
+        const spin = (now - g.thrownAt) * 0.009;
+        vis.group.rotation.set(spin, spin * 1.35, spin * 0.7);
+      }
+      const remaining = Math.max(0, g.fuseEndsAt - now);
+      const blinkRate = remaining < 700 ? 0.032 : remaining < 1_400 ? 0.016 : 0.008;
+      const blink = Math.sin(now * blinkRate) > 0;
+      vis.ledMaterial.color.set(blink ? "#ff3b30" : "#601010");
+    }
+    for (const [id, vis] of this.grenadeVisuals) {
+      if (activeIds.has(id)) continue;
+      vis.group.visible = false;
+      this.grenadeVisuals.delete(id);
+      this.grenadePool.push(vis);
+    }
+  }
+
+  spawnExplosion(position: Vec3, radius = 8.5): void {
+    if (![position.x, position.y, position.z].every(Number.isFinite)) return;
+    const now = performance.now();
+    // Proximity camera shake
+    const dist = Math.hypot(
+      position.x - this.camera.position.x,
+      position.y - this.camera.position.y,
+      position.z - this.camera.position.z,
+    );
+    if (dist < 28) {
+      this.damageShakeDirection.set((Math.random() - 0.5) * 2, 0, 0);
+      this.damageShakeUntil = Math.max(this.damageShakeUntil, now + Math.round(380 * (1 - dist / 28)));
+    }
+    // Flying voxel debris burst
+    this.scratchVecA.set(position.x, position.y + 0.3, position.z);
+    this.spawnVoxelBurst(this.scratchVecA, "#ff9e4a", 16);
+    this.spawnVoxelBurst(this.scratchVecA, "#4a4640", 12);
+
+    const group = new THREE.Group();
+    group.position.set(position.x, position.y + 0.15, position.z);
+
+    const ringMaterial = new THREE.MeshBasicMaterial({
+      color: "#ffc973", transparent: true, opacity: 0.9, side: THREE.DoubleSide,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.4, 1.0, 28), ringMaterial);
+    ring.rotation.x = -Math.PI / 2;
+    group.add(ring);
+
+    const fireballMaterial = new THREE.MeshBasicMaterial({
+      color: "#ff8c2e", transparent: true, opacity: 0.95, depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const fireball = new THREE.Mesh(new THREE.SphereGeometry(1.1, 14, 10), fireballMaterial);
+    group.add(fireball);
+
+    const smoke: { mesh: THREE.Mesh; vel: THREE.Vector3; mat: THREE.MeshBasicMaterial }[] = [];
+    const smokeGeo = new THREE.SphereGeometry(0.95, 9, 7);
+    for (let i = 0; i < 8; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? "#3c3b38" : "#5a564f",
+        transparent: true, opacity: 0.65, depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+      mesh.position.set(Math.cos(angle) * 0.6, 0.25 + Math.random() * 0.5, Math.sin(angle) * 0.6);
+      const vel = new THREE.Vector3(Math.cos(angle) * (2.1 + Math.random() * 2.2), 2.4 + Math.random() * 2.6, Math.sin(angle) * (2.1 + Math.random() * 2.2));
+      group.add(mesh);
+      smoke.push({ mesh, vel, mat });
+    }
+    this.scene.add(group);
+    this.explosions.push({ group, ring, ringMaterial, fireball, fireballMaterial, smoke, startedAt: now, duration: 920, radius });
+    // Cap active explosions for locked FPS
+    while (this.explosions.length > 6) {
+      const old = this.explosions.shift();
+      if (old) this.disposeExplosion(old);
+    }
   }
 
   setPlayers(players: PublicPlayer[], localId: string | null, serverTime = Date.now()): void {
@@ -734,12 +889,14 @@ export class GameRenderer {
       this.camera.rotation.y = yaw;
       this.camera.rotation.x = pitch;
       const speed = Math.hypot(localPlayer.velocity.x, localPlayer.velocity.z);
+      this.jumpPadFovKick *= Math.exp(-frame * 4.5);
       this.targetFov = ads && localPlayer.weaponSlot === "primary"
-        ? WEAPONS[localPlayer.classId].adsFov : this.baseFov + Math.min(speed * 0.28, 6);
+        ? WEAPONS[localPlayer.classId].adsFov
+        : this.baseFov + Math.min(speed * 0.28, 6) + this.jumpPadFovKick;
     } else {
       const time = now * 0.00008;
-      this.camera.position.set(Math.sin(time) * 24, 15.5 + Math.sin(time * 2) * 1, Math.cos(time) * 24);
-      this.camera.lookAt(0, 1, 0);
+      this.camera.position.set(Math.sin(time) * 34, 18.5 + Math.sin(time * 2) * 1.2, Math.cos(time) * 34);
+      this.camera.lookAt(0, 2, 0);
       this.targetFov = this.baseFov;
     }
     this.updateLighting(now);
@@ -758,8 +915,20 @@ export class GameRenderer {
     }
     for (const cloud of this.clouds) {
       cloud.position.x += frame * 0.55;
-      if (cloud.position.x > 40) cloud.position.x = -40;
+      if (cloud.position.x > 62) cloud.position.x = -62;
       cloud.position.z += Math.sin(now * 0.00016 + cloud.position.y) * frame * 0.12;
+    }
+    for (const pad of this.jumpPadRings) {
+      const cycle = ((now * 0.0018 + pad.phase) % 1);
+      pad.ring.position.y = 0.08 + cycle * 1.45;
+      const scale = 0.65 + (1 - cycle) * 0.45;
+      pad.ring.scale.setScalar(scale);
+      (pad.ring.material as THREE.MeshBasicMaterial).opacity = (1 - cycle) * 0.85;
+      pad.outer.rotation.z = now * 0.0015 + pad.phase;
+    }
+    if (this.ambientParticles) {
+      this.ambientParticles.position.y = Math.sin(now * 0.00045) * 0.9;
+      this.ambientParticles.rotation.y = now * 0.00002;
     }
     for (const banner of this.banners) {
       banner.pivot.rotation.z = Math.sin(now * 0.0011 + banner.phase) * 0.075;
@@ -962,11 +1131,21 @@ export class GameRenderer {
     this.beaconLights.forEach((light) => light.dispose());
     this.materials.forEach((material) => material.dispose());
     this.floorTexture.dispose();
+    this.floorBump.dispose();
     this.wallTexture.dispose();
     this.crateTexture.dispose();
     this.platformTexture.dispose();
     this.hazardTexture.dispose();
     this.skyTexture.dispose();
+    this.grenadeBodyGeometry.dispose();
+    this.grenadeLedGeometry.dispose();
+    this.grenadeBodyMaterial.dispose();
+    if (this.ambientParticles) {
+      this.ambientParticles.geometry.dispose();
+      (this.ambientParticles.material as THREE.Material).dispose();
+    }
+    for (const exp of this.explosions) this.disposeExplosion(exp);
+    this.explosions.length = 0;
     this.avatarTextures.forEach((texture) => texture.dispose());
     for (const tracer of [...this.tracers, ...this.tracerPool]) {
       this.scene.remove(tracer.group);
@@ -1028,6 +1207,15 @@ export class GameRenderer {
     avatar.rightArm.rotation.x = -0.16 - gait * 0.1 * gaitBlend + player.pitch * 0.55;
     avatar.nameplate.position.y = (player.crouching ? 1.58 : 2.04) + (player.isSliding ? -0.08 : 0);
     avatar.healthBar.position.y = avatar.nameplate.position.y - 0.25;
+    const isSpeaking = player.speaking || this.speakingIds.has(player.id);
+    avatar.speakingHalo.visible = isSpeaking;
+    if (isSpeaking) {
+      avatar.speakingHalo.position.y = avatar.nameplate.position.y + 0.26;
+      const pulse = 1 + Math.sin(now * 0.012) * 0.14;
+      avatar.speakingHalo.scale.setScalar(pulse);
+    }
+    const hpRatio = player.maxHealth > 0 ? player.health / player.maxHealth : 1;
+    avatar.hpLedMaterial.color.set(hpRatio > 0.6 ? "#4ade80" : hpRatio > 0.3 ? "#facc15" : "#ef4444");
     avatar.shield.position.y = 0.94 - 0.3 * crouch;
     avatar.shield.scale.y = 1 - 0.34 * crouch;
     if (now >= avatar.shieldFlashUntil && !player.spawnShield) avatar.shield.visible = false;
@@ -1167,6 +1355,28 @@ export class GameRenderer {
         shell.velocity.z *= 0.7;
       }
     }
+    for (let index = this.explosions.length - 1; index >= 0; index--) {
+      const exp = this.explosions[index]!;
+      const elapsed = now - exp.startedAt;
+      if (elapsed >= exp.duration) {
+        this.explosions.splice(index, 1);
+        this.disposeExplosion(exp);
+        continue;
+      }
+      const t = elapsed / exp.duration;
+      const ringScale = 0.6 + t * exp.radius * 1.15;
+      exp.ring.scale.set(ringScale, ringScale, 1);
+      exp.ringMaterial.opacity = Math.max(0, (1 - t) * 0.9);
+      const fbT = Math.min(1, t * 2.6);
+      exp.fireball.scale.setScalar(0.8 + fbT * 3.1);
+      exp.fireballMaterial.opacity = Math.max(0, (1 - fbT) * 0.95);
+      for (const puff of exp.smoke) {
+        puff.mesh.position.addScaledVector(puff.vel, frame);
+        puff.vel.multiplyScalar(0.94);
+        puff.mesh.scale.setScalar(0.75 + t * 1.9);
+        puff.mat.opacity = Math.max(0, (1 - t) * 0.62);
+      }
+    }
   }
 
   private updateLighting(now: number): void {
@@ -1275,9 +1485,11 @@ export class GameRenderer {
       if (!material) {
         material = new THREE.MeshStandardMaterial({
           map: textureByType[block.material]!,
+          bumpMap: this.floorBump,
+          bumpScale: block.material === "floor" ? 0.04 : block.material === "wall" ? 0.055 : 0.03,
           color: colors[block.material]!,
-          roughness: 0.92,
-          metalness: 0.015,
+          roughness: block.material === "crate" ? 0.85 : 0.9,
+          metalness: block.material === "platform" ? 0.08 : 0.02,
         });
         this.materials.set(materialKey, material);
       }
@@ -1299,19 +1511,19 @@ export class GameRenderer {
     const trimMaterial = this.getStandardMaterial("wall-trim", "#e5d09d", 0.76);
     const bandMaterial = this.getStandardMaterial("wall-band", "#887858", 0.82);
     const walls = [
-      { x: -30.985, z: 0, sx: 0.035, sz: 61.8 },
-      { x: 30.985, z: 0, sx: 0.035, sz: 61.8 },
-      { x: 0, z: -30.985, sx: 61.8, sz: 0.035 },
-      { x: 0, z: 30.985, sx: 61.8, sz: 0.035 },
+      { x: -46.985, z: 0, sx: 0.035, sz: 93.8 },
+      { x: 46.985, z: 0, sx: 0.035, sz: 93.8 },
+      { x: 0, z: -46.985, sx: 93.8, sz: 0.035 },
+      { x: 0, z: 46.985, sx: 93.8, sz: 0.035 },
     ];
     for (const wall of walls) {
-      for (const y of [0.27, 11.78]) {
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(wall.sx, 0.24, wall.sz), trimMaterial);
+      for (const y of [0.27, 15.78]) {
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(wall.sx, 0.28, wall.sz), trimMaterial);
         trim.position.set(wall.x, y, wall.z);
         this.scene.add(trim);
         this.worldRoots.push(trim);
       }
-      const band = new THREE.Mesh(new THREE.BoxGeometry(wall.sx, 0.045, wall.sz), bandMaterial);
+      const band = new THREE.Mesh(new THREE.BoxGeometry(wall.sx, 0.055, wall.sz), bandMaterial);
       band.position.set(wall.x, 0.1, wall.z);
       this.scene.add(band);
       this.worldRoots.push(band);
@@ -1320,28 +1532,132 @@ export class GameRenderer {
 
   private addMapDecals(): void {
     const floorPaint = this.getBasicMaterial("lane-paint", "#e4bf68", 0.42);
-    for (const x of [-24, -8, 8, 24]) {
-      const lane = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 43), floorPaint);
+    for (const x of [-34, -14, 14, 34]) {
+      const lane = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 68), floorPaint);
       lane.rotation.x = -Math.PI / 2;
-      lane.position.set(x, 0.006, 0);
+      lane.position.set(x, 0.008, 0);
       this.scene.add(lane);
       this.worldRoots.push(lane);
     }
     const hazardMaterial = this.getBasicMaterial("hazard-paint", "#ffffff", 1, this.hazardTexture);
-    for (const z of [-6.87, 6.87]) {
-      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(13.72, 0.2), hazardMaterial);
+    for (const z of [-7.87, 7.87]) {
+      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(15.72, 0.22), hazardMaterial);
       stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(0, 2.008, z);
+      stripe.position.set(0, 4.01, z);
       this.scene.add(stripe);
       this.worldRoots.push(stripe);
     }
-    for (const x of [-6.87, 6.87]) {
-      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 13.72), hazardMaterial);
+    for (const x of [-7.87, 7.87]) {
+      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 15.72), hazardMaterial);
       stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(x, 2.008, 0);
+      stripe.position.set(x, 4.01, 0);
       this.scene.add(stripe);
       this.worldRoots.push(stripe);
     }
+  }
+
+  private createLaddersAndJumpPads(): void {
+    const railMat = this.getStandardMaterial("ladder-rail", "#4b595e", 0.35);
+    railMat.metalness = 0.72;
+    const rungMat = this.getStandardMaterial("ladder-rung", "#cbd5d8", 0.28);
+    rungMat.metalness = 0.8;
+
+    for (const zone of LADDER_ZONES) {
+      const group = new THREE.Group();
+      const cx = (zone.min.x + zone.max.x) / 2;
+      const cz = (zone.min.z + zone.max.z) / 2;
+      const height = zone.max.y - zone.min.y;
+      const facingZ = Math.abs(zone.normal.z) > 0.5;
+      const width = facingZ ? (zone.max.x - zone.min.x) * 0.62 : (zone.max.z - zone.min.z) * 0.62;
+      const halfSpan = width / 2;
+      for (const side of [-1, 1]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, height, 0.08), railMat);
+        if (facingZ) rail.position.set(cx + side * halfSpan, zone.min.y + height / 2, cz - zone.normal.z * 0.35);
+        else rail.position.set(cx - zone.normal.x * 0.35, zone.min.y + height / 2, cz + side * halfSpan);
+        group.add(rail);
+      }
+      const rungs = Math.max(4, Math.floor(height / 0.48));
+      for (let i = 0; i < rungs; i++) {
+        const ry = zone.min.y + 0.32 + i * ((height - 0.5) / Math.max(1, rungs - 1));
+        const rung = new THREE.Mesh(
+          new THREE.BoxGeometry(facingZ ? width : 0.06, 0.055, facingZ ? 0.06 : width),
+          rungMat,
+        );
+        if (facingZ) rung.position.set(cx, ry, cz - zone.normal.z * 0.35);
+        else rung.position.set(cx - zone.normal.x * 0.35, ry, cz);
+        group.add(rung);
+      }
+      this.scene.add(group);
+      this.worldRoots.push(group);
+    }
+
+    const baseMat = this.getStandardMaterial("jumppad-base", "#1c282d", 0.32);
+    baseMat.metalness = 0.7;
+    const outerRingMat = this.getBasicMaterial("jumppad-outer", "#39f5e6", 0.92);
+    outerRingMat.side = THREE.DoubleSide;
+    outerRingMat.blending = THREE.AdditiveBlending;
+    outerRingMat.depthWrite = false;
+
+    for (const [index, pad] of JUMP_PADS.entries()) {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(pad.radius, pad.radius * 1.12, 0.14, 24), baseMat);
+      base.position.set(pad.x, pad.y + 0.07, pad.z);
+      const outer = new THREE.Mesh(new THREE.RingGeometry(pad.radius * 0.76, pad.radius * 0.96, 24), outerRingMat);
+      outer.rotation.x = -Math.PI / 2;
+      outer.position.set(pad.x, pad.y + 0.16, pad.z);
+      const pulseMat = new THREE.MeshBasicMaterial({
+        color: "#6ff9ef", transparent: true, opacity: 0.75, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(pad.radius * 0.42, pad.radius * 0.6, 24), pulseMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(pad.x, pad.y + 0.2, pad.z);
+      const glow = new THREE.PointLight("#4ef5e8", 1.8, 12, 1.8);
+      glow.position.set(pad.x, pad.y + 1.0, pad.z);
+      this.scene.add(base, outer, ring, glow);
+      this.worldRoots.push(base, outer, ring);
+      this.beaconLights.push(glow);
+      this.jumpPadRings.push({ ring, outer, phase: index * 0.5 });
+    }
+  }
+
+  private createAmbientParticles(): void {
+    const count = 180;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 90;
+      positions[i * 3 + 1] = 1 + Math.random() * 16;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 90;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: "#fff3cc", size: 0.16, transparent: true, opacity: 0.45, depthWrite: false,
+    });
+    this.ambientParticles = new THREE.Points(geo, mat);
+    this.scene.add(this.ambientParticles);
+  }
+
+  private createGrenadeVisual(): GrenadeVisual {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(this.grenadeBodyGeometry, this.grenadeBodyMaterial);
+    const ledMaterial = new THREE.MeshBasicMaterial({ color: "#ff3b30" });
+    const led = new THREE.Mesh(this.grenadeLedGeometry, ledMaterial);
+    led.position.y = 0.16;
+    group.add(body, led);
+    group.visible = false;
+    this.scene.add(group);
+    return { group, ledMaterial, id: "" };
+  }
+
+  private disposeExplosion(exp: ExplosionEffect): void {
+    this.scene.remove(exp.group);
+    exp.ring.geometry.dispose();
+    exp.ringMaterial.dispose();
+    exp.fireball.geometry.dispose();
+    exp.fireballMaterial.dispose();
+    const sharedSmokeGeo = exp.smoke[0]?.mesh.geometry;
+    for (const puff of exp.smoke) puff.mat.dispose();
+    sharedSmokeGeo?.dispose();
   }
 
   private createArenaDecorations(): void {
@@ -1357,7 +1673,7 @@ export class GameRenderer {
     const turbineBlade = this.getStandardMaterial("horizon-turbine-blade", "#a5aca5", 0.68);
     const turbineHub = this.getBasicMaterial("horizon-turbine-hub", "#d8b66e", 0.9);
     const rotorGeometry = new THREE.BoxGeometry(0.16, 3.15, 0.24);
-    for (const [index, [x, z]] of [[-45, -45], [45, -45], [-45, 45], [45, 45]].entries()) {
+    for (const [index, [x, z]] of [[-62, -62], [62, -62], [-62, 62], [62, 62]].entries()) {
       const mast = new THREE.Mesh(new THREE.BoxGeometry(0.42, 9, 0.42), turbineFrame);
       mast.position.set(x!, 4.5, z!);
       const rotor = new THREE.Group();
@@ -1384,7 +1700,7 @@ export class GameRenderer {
     holoMaterial.depthWrite = false;
     for (const [index, [radius, tilt]] of [[1.9, 0.16], [2.2, -0.13]].entries()) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.025, 4, 48), holoMaterial);
-      ring.position.set(0, 2.065 + index * 0.015, 0);
+      ring.position.set(0, 4.08 + index * 0.015, 0);
       ring.rotation.x = Math.PI / 2 + tilt!;
       this.scene.add(ring);
       this.worldRoots.push(ring);
@@ -1395,11 +1711,11 @@ export class GameRenderer {
     const ivyLeaf = this.getBasicMaterial("wall-ivy-leaf", "#627d56", 0.84);
     ivyLeaf.side = THREE.DoubleSide;
     for (const side of [-1, 1]) {
-      for (const offset of [-13, 0, 13]) {
+      for (const offset of [-18, 0, 18]) {
         const points = Array.from({ length: 8 }, (_, index) => new THREE.Vector3(
-          side * 31.18,
-          1.2 + index * 0.88,
-          offset + Math.sin(index * 0.9 + offset) * 0.22,
+          side * 46.82,
+          1.4 + index * 1.15,
+          offset + Math.sin(index * 0.9 + offset) * 0.24,
         ));
         const vine = new THREE.Mesh(
           new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 20, 0.035, 4, false),
@@ -1465,18 +1781,18 @@ export class GameRenderer {
     const towerMaterial = this.getStandardMaterial("watchtower-frame", "#555d5b", 0.55);
     towerMaterial.metalness = 0.24;
     const trimMaterial = this.getStandardMaterial("watchtower-trim", "#b49a6f", 0.68);
-    for (const [x, z] of [[-30.6, -30.6], [30.6, -30.6], [-30.6, 30.6], [30.6, 30.6]]) {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.24, 4.6), trimMaterial);
-      deck.position.set(x!, 12.2, z!);
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.3, 5.1), towerMaterial);
-      roof.position.set(x!, 14.3, z!);
+    for (const [x, z] of [[-46.6, -46.6], [46.6, -46.6], [-46.6, 46.6], [46.6, 46.6]]) {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.28, 5.2), trimMaterial);
+      deck.position.set(x!, 16.2, z!);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.34, 5.8), towerMaterial);
+      roof.position.set(x!, 18.6, z!);
       this.scene.add(deck, roof);
       this.worldRoots.push(deck, roof);
       for (const side of [-1, 1]) {
-        const railX = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.05, 4.1), towerMaterial);
-        railX.position.set(x! + side * 2.15, 12.85, z!);
-        const railZ = new THREE.Mesh(new THREE.BoxGeometry(4.1, 1.05, 0.1), towerMaterial);
-        railZ.position.set(x!, 12.85, z! + side * 2.15);
+        const railX = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.15, 4.7), towerMaterial);
+        railX.position.set(x! + side * 2.45, 16.85, z!);
+        const railZ = new THREE.Mesh(new THREE.BoxGeometry(4.7, 1.15, 0.12), towerMaterial);
+        railZ.position.set(x!, 16.85, z! + side * 2.45);
         this.scene.add(railX, railZ);
         this.worldRoots.push(railX, railZ);
       }
@@ -1485,10 +1801,10 @@ export class GameRenderer {
     const neon = this.getBasicMaterial("perimeter-neon", "#62cfd2", 0.12);
     this.perimeterNeonMaterials.push(neon);
     for (const side of [-1, 1]) {
-      const xStrip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.12, 59), neon);
-      xStrip.position.set(side * 30.94, 5.3, 0);
-      const zStrip = new THREE.Mesh(new THREE.BoxGeometry(59, 0.12, 0.07), neon);
-      zStrip.position.set(0, 5.3, side * 30.94);
+      const xStrip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 91), neon);
+      xStrip.position.set(side * 46.94, 7.6, 0);
+      const zStrip = new THREE.Mesh(new THREE.BoxGeometry(91, 0.14, 0.08), neon);
+      zStrip.position.set(0, 7.6, side * 46.94);
       this.scene.add(xStrip, zStrip);
       this.worldRoots.push(xStrip, zStrip);
     }
@@ -1536,10 +1852,10 @@ export class GameRenderer {
       }),
     ];
     fabricTextures.forEach((texture, index) => this.avatarTextures.set(`banner-${index}`, texture));
-    const corners = [[-28.5, -28.5], [28.5, -28.5], [-28.5, 28.5], [28.5, 28.5]];
+    const corners = [[-44.5, -44.5], [44.5, -44.5], [-44.5, 44.5], [44.5, 44.5]];
     corners.forEach(([x, z], index) => {
       const pivot = new THREE.Group();
-      pivot.position.set(x!, 12.1, z!);
+      pivot.position.set(x!, 16.1, z!);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 4.1, 6), poleMaterial);
       pole.position.y = 2.05;
       pivot.add(pole);
@@ -1564,7 +1880,7 @@ export class GameRenderer {
     const glowMaterial = this.getStandardMaterial("lamp-glow", "#ffb965", 0.36);
     glowMaterial.emissive.set("#ff9b42");
     glowMaterial.emissiveIntensity = 1.4;
-    for (const [index, [x, z]] of [[-27, -27], [27, -27], [-27, 27], [27, 27]].entries()) {
+    for (const [index, [x, z]] of [[-43, -43], [43, -43], [-43, 43], [43, 43]].entries()) {
       const pole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.7, 0.16), poleMaterial);
       pole.position.set(x!, 2.85, z!);
       const arm = new THREE.Mesh(new THREE.BoxGeometry(1, 0.14, 0.14), frameMaterial);
@@ -1580,11 +1896,11 @@ export class GameRenderer {
     }
     const beaconMaterial = this.getBasicMaterial("roof-beacon", "#ff6955", 0.9);
     this.beaconMaterials.push(beaconMaterial);
-    for (const [x, z] of [[0, -30.75], [0, 30.75], [-30.75, 0], [30.75, 0]]) {
-      const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.24, 0.65), beaconMaterial);
-      beacon.position.set(x!, 11.9, z!);
-      const light = new THREE.PointLight("#ff765c", 0, 19, 2);
-      light.position.set(x!, 11.4, z!);
+    for (const [x, z] of [[0, -46.75], [0, 46.75], [-46.75, 0], [46.75, 0]]) {
+      const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.28, 0.75), beaconMaterial);
+      beacon.position.set(x!, 15.9, z!);
+      const light = new THREE.PointLight("#ff765c", 0, 24, 2);
+      light.position.set(x!, 15.3, z!);
       this.scene.add(beacon, light);
       this.worldRoots.push(beacon);
       this.beaconLights.push(light);
@@ -1894,6 +2210,13 @@ export class GameRenderer {
     const cap = addBox(headGroup, accent, [0.55, 0.095, 0.55], [0, 0.17, 0]);
     cap.rotation.x = -0.035;
     addBox(headGroup, dark, [0.42, 0.065, 0.13], [0, 0.09, -0.23]);
+    // Tactical backpack with live HP LED indicator
+    addBox(group, dark, [0.4, 0.44, 0.18], [0, 1.12, 0.29]);
+    const hpLedMaterial = new THREE.MeshBasicMaterial({ color: "#4ade80" });
+    materials.push(hpLedMaterial);
+    const hpLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.04), hpLedMaterial);
+    hpLed.position.set(0, 1.24, 0.39);
+    group.add(hpLed);
 
     const makeArm = (side: number): THREE.Group => {
       const pivot = new THREE.Group();
@@ -2011,6 +2334,16 @@ export class GameRenderer {
     healthBar.visible = player.health < player.maxHealth;
     group.add(healthBar);
 
+    const speakingHaloMaterial = new THREE.MeshBasicMaterial({
+      color: "#4ade80", transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+    });
+    materials.push(speakingHaloMaterial);
+    const speakingHalo = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.38, 16), speakingHaloMaterial);
+    speakingHalo.rotation.x = -Math.PI / 2;
+    speakingHalo.position.y = 2.3;
+    speakingHalo.visible = false;
+    group.add(speakingHalo);
+
     group.position.set(player.position.x, player.position.y, player.position.z);
     group.rotation.y = player.yaw;
     const uniqueMaterials = [...new Set(materials)];
@@ -2019,7 +2352,7 @@ export class GameRenderer {
       target: new THREE.Vector3(player.position.x, player.position.y, player.position.z),
       history: [],
       torso, headGroup, leftLeg, rightLeg, leftArm, rightArm, weaponGroup, knifeGroup,
-      nameplate, healthBar, healthTexture: health.texture, shadow, shield,
+      nameplate, healthBar, healthTexture: health.texture, speakingHalo, speakingHaloMaterial, hpLedMaterial, shadow, shield,
       shieldMaterial: outlineMaterial, muzzle, muzzleMaterial, knifeSlashUntil: 0,
       weaponSlot: player.weaponSlot, weaponChangedAt: performance.now(),
       materials: uniqueMaterials, standardMaterials,
@@ -2035,12 +2368,13 @@ export class GameRenderer {
       tracer = this.tracers.shift();
       if (!tracer) return;
     }
-    const difference = to.clone().sub(from);
+    const difference = this.scratchVecA.copy(to).sub(from);
     const length = Math.max(0.01, difference.length());
     const direction = difference.normalize();
     tracer.group.visible = true;
     tracer.group.position.copy(from).add(to).multiplyScalar(0.5);
-    tracer.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+    this.scratchQuat.setFromUnitVectors(this.upAxis, direction);
+    tracer.group.quaternion.copy(this.scratchQuat);
     tracer.group.children[0]!.scale.y = length;
     tracer.group.children[1]!.scale.y = length * 0.97;
     tracer.materials[0]!.color.set(color);
@@ -2124,9 +2458,10 @@ export class GameRenderer {
     if (!decal) decal = this.activeDecals.shift();
     if (!decal || ![direction.x, direction.y, direction.z].every(Number.isFinite)
       || Math.hypot(direction.x, direction.y, direction.z) < 1e-6) return;
-    const normal = new THREE.Vector3(-direction.x, -direction.y, -direction.z).normalize();
+    const normal = this.scratchVecB.set(-direction.x, -direction.y, -direction.z).normalize();
     decal.mesh.position.copy(position).addScaledVector(normal, 0.015);
-    decal.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+    this.scratchQuat.setFromUnitVectors(this.zAxis, normal);
+    decal.mesh.quaternion.copy(this.scratchQuat);
     decal.mesh.visible = true;
     decal.material.opacity = 0.7;
     decal.expiresAt = performance.now() + 8_000;

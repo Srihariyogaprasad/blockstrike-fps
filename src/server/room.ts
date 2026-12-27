@@ -2,15 +2,19 @@ import { randomUUID } from "node:crypto";
 import { ARENA_BLOCKS, BOT_WAYPOINTS, KILL_PLANE_Y, SPAWN_POINTS } from "../shared/map";
 import {
   BOT_BURST_MAX, BOT_BURST_MIN, BOT_BODY_EXTRA_XZ, BOT_BODY_EXTRA_Y, BOT_COVER_MAX_MS,
-  BOT_COVER_MIN_MS, BOT_HEAD_EXTRA, BOT_MAX_HP, BOT_MAX_DAMAGE_PER_SHOT, BOT_DAMAGE_MULTIPLIER,
+  BOT_COVER_MIN_MS, BOT_DAMAGE_MULTIPLIER, BOT_GRENADE_COOLDOWN_MS, BOT_HEAD_EXTRA, BOT_MAX_DAMAGE_PER_SHOT,
   BOT_REACTION_MAX_MS, BOT_REACTION_MIN_MS, BOT_SPREAD_MAX_RAD, BOT_SPREAD_MIN_RAD, BOT_SPEED_MULTIPLIER,
-  clamp, CROUCH_EYE_Y, FIXED_DT, MAX_PLAYERS, STAND_EYE_Y,
+  clamp, CROUCH_EYE_Y, FIXED_DT,
+  GRENADE_BLAST_RADIUS, GRENADE_COOLDOWN_MS, GRENADE_FUSE_MS, GRENADE_GRAVITY, GRENADE_KILL_SCORE,
+  GRENADE_MAX_CARRIED, GRENADE_MAX_DAMAGE, GRENADE_MIN_DAMAGE, GRENADE_RADIUS, GRENADE_RECHARGE_MS,
+  GRENADE_RESTITUTION, GRENADE_START_COUNT, GRENADE_THROW_SPEED, GRENADE_THROW_UP,
+  MAX_PLAYERS, SNAPSHOT_INTERVAL_MS, STAND_EYE_Y,
   type ClassId, type ClientMessage, type HistoryFrame, type InputPacket, type KillEvent,
-  type MatchPhase, type PhysicsState, type PlayerState, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot,
+  type MatchPhase, type PhysicsState, type PlayerState, type PublicGrenade, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot,
   wrapYaw,
 } from "../shared/types";
 import { getAimDirection, playerBodyBoxes, playerShotBoxes, rayAabb, stepPlayerPhysics } from "../shared/physics";
-import { KNIFE_REACH, WEAPONS } from "../shared/weapons";
+import { CLASS_ORDER, KNIFE_REACH, WEAPONS } from "../shared/weapons";
 import WebSocket from "ws";
 
 const MATCH_MS = 240_000;
@@ -21,11 +25,20 @@ const HISTORY_MS = 300;
 const MAX_HISTORY_FRAMES = 18;
 const MAX_REWIND_MS = 220;
 const BLOOM_RESET_MS = 180;
-const MAX_SHOT_DISTANCE = 80;
+const MAX_SHOT_DISTANCE = 115;
 const WEAPON_SWITCH_MS = 180;
 const KNIFE_COOLDOWN_MS = 420;
+const BOT_NAMES = ["[BOT] Alpha", "[BOT] Bravo", "[BOT] Charlie", "[BOT] Delta"];
 
 type RoomClient = { socket: WebSocket; player: PlayerState };
+interface ActiveGrenade {
+  id: string;
+  ownerId: string;
+  position: Vec3;
+  velocity: Vec3;
+  thrownAt: number;
+  fuseEndsAt: number;
+}
 
 function emptyPhysics(position: Vec3): PhysicsState {
   return {
@@ -62,6 +75,9 @@ function publicPlayer(player: PlayerState, now: number): PublicPlayer {
     reloading: player.reloadingUntil > now,
     reloadProgress: player.reloadingUntil > now
       ? clamp(1 - (player.reloadingUntil - now) / weapon.reloadMs, 0, 1) : 0,
+    grenades: clamp(player.grenades, 0, GRENADE_MAX_CARRIED),
+    grenadeRechargeProgress: player.grenades < GRENADE_MAX_CARRIED && player.grenadeRechargeAt > now
+      ? clamp(1 - (player.grenadeRechargeAt - now) / GRENADE_RECHARGE_MS, 0, 1) : 0,
     alive: player.alive,
     onGround: player.physics.onGround,
     crouching: player.physics.crouching,
@@ -72,6 +88,7 @@ function publicPlayer(player: PlayerState, now: number): PublicPlayer {
     lastWeapon: player.lastWeapon,
     ping: player.rttMs,
     bot: player.bot,
+    speaking: player.speaking && !player.voiceMuted,
   };
 }
 
@@ -80,17 +97,20 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
   const weapon = WEAPONS[classId];
   return {
     id, name, classId, queuedClassId: null, physics: emptyPhysics({ x: 0, y: 0, z: 0 }),
-    yaw: 0, pitch: 0, health: bot ? BOT_MAX_HP : weapon.maxHealth, maxHealth: bot ? BOT_MAX_HP : weapon.maxHealth,
+    yaw: 0, pitch: 0, health: weapon.maxHealth, maxHealth: weapon.maxHealth,
     score: 0, kills: 0, deaths: 0, headshots: 0, streak: 0,
     ammo: weapon.magazine, reloadingUntil: 0, respawnAt: 0,
     weaponSlot: "primary", lastWeaponSwitchAt: -Infinity, lastKnifeAt: -Infinity, lastShotAt: -Infinity,
     shotBloom: 0,
+    grenades: GRENADE_START_COUNT, grenadeRechargeAt: 0, lastGrenadeAt: -Infinity,
     lastDamageAt: 0, spawnedAt: 0, deadUntil: 0, alive: true,
     lastProcessedSeq: 0, inputs: [], heldInput: null, history: [], rttMs: 0,
     lastKillAt: -Infinity, multiKills: 0, bot, botTarget: 0,
     botTargetId: null, botReactionUntil: 0, botLastKnownPosition: null, botLostAt: 0,
     botStrafeDirection: 1, botStrafeUntil: 0, botNextJumpAt: 0, botFireAt: 0,
     botBurstLeft: 0, botCoverUntil: 0, botPeekPauseUntil: 0,
+    botNextGrenadeAt: 0, botTargetSeenSince: 0,
+    speaking: false, voiceMuted: true,
     lastKiller: "", lastWeapon: "", ads: false,
   };
 }
@@ -158,7 +178,9 @@ export class GameRoom {
     }
     this.send(socket, {
       type: "joined", id: player.id, name: player.name, roomCode: this.roomCode,
-      players: this.getAllPlayers().map((entry) => publicPlayer(entry, now)), phase: this.phase,
+      players: this.getAllPlayers().map((entry) => publicPlayer(entry, now)),
+      grenades: this.publicGrenades(),
+      phase: this.phase,
       timeLeft: this.timeLeft(now), serverTime: now,
     });
     this.broadcast({ type: "playerJoined", player: publicPlayer(player, Date.now()) }, socket);
@@ -180,6 +202,39 @@ export class GameRoom {
       case "shoot":
         this.shoot(player, message.yaw, message.pitch, message.renderServerTime, message.ads, now);
         break;
+      case "grenade":
+        this.throwGrenade(player, message.yaw, message.pitch, now);
+        break;
+      case "rtc-offer": {
+        const target = this.clients.get(message.targetId);
+        if (target && target.player.id !== player.id) {
+          this.send(target.socket, { type: "rtc-offer", fromId: player.id, sdp: message.sdp });
+        }
+        break;
+      }
+      case "rtc-answer": {
+        const target = this.clients.get(message.targetId);
+        if (target && target.player.id !== player.id) {
+          this.send(target.socket, { type: "rtc-answer", fromId: player.id, sdp: message.sdp });
+        }
+        break;
+      }
+      case "rtc-ice": {
+        const target = this.clients.get(message.targetId);
+        if (target && target.player.id !== player.id) {
+          this.send(target.socket, { type: "rtc-ice", fromId: player.id, candidate: message.candidate });
+        }
+        break;
+      }
+      case "rtc-state": {
+        player.speaking = message.speaking && !message.muted;
+        player.voiceMuted = message.muted;
+        const senderSocket = this.clients.get(player.id)?.socket;
+        this.broadcast({
+          type: "rtc-state", fromId: player.id, speaking: player.speaking, muted: player.voiceMuted,
+        }, senderSocket);
+        break;
+      }
       case "weapon":
         this.switchWeapon(player, message.slot, now);
         break;
@@ -247,10 +302,11 @@ export class GameRoom {
   }
 
   private bots: PlayerState[] = [];
+  private grenades: ActiveGrenade[] = [];
 
   private syncBots(): void {
     const desired = this.isPrivate ? 0
-      : this.clients.size === 1 ? 2 : this.clients.size === 2 ? 1 : 0;
+      : Math.max(0, 5 - this.clients.size);
     while (this.bots.length > desired) {
       const removed = this.bots.pop();
       if (removed) {
@@ -259,8 +315,11 @@ export class GameRoom {
     }
     while (this.bots.length < desired) {
       const index = this.bots.length;
-      const bot = makePlayer(index === 0 ? "[BOT] Alpha" : "[BOT] Bravo", "triggerman", true);
-      bot.botTarget = index * 4;
+      const classId = CLASS_ORDER[index % CLASS_ORDER.length] ?? "triggerman";
+      const botName = BOT_NAMES[index] ?? `[BOT] Unit-${index + 1}`;
+      const bot = makePlayer(botName, classId, true);
+      bot.botTarget = (index * 4) % BOT_WAYPOINTS.length;
+      bot.botNextGrenadeAt = Date.now() + 8_000 + Math.random() * 10_000;
       this.spawn(bot, Date.now());
       this.bots.push(bot);
     }
@@ -292,8 +351,8 @@ export class GameRoom {
     player.yaw = Math.atan2(selected.x, selected.z);
     player.pitch = 0;
     const weapon = WEAPONS[player.classId];
-    player.health = player.bot ? BOT_MAX_HP : weapon.maxHealth;
-    player.maxHealth = player.bot ? BOT_MAX_HP : weapon.maxHealth;
+    player.health = weapon.maxHealth;
+    player.maxHealth = weapon.maxHealth;
     player.ammo = weapon.magazine;
     player.reloadingUntil = 0;
     player.respawnAt = 0;
@@ -302,6 +361,9 @@ export class GameRoom {
     player.lastKnifeAt = -Infinity;
     player.lastShotAt = -Infinity;
     player.shotBloom = 0;
+    player.grenades = Math.max(player.grenades, GRENADE_START_COUNT);
+    player.grenadeRechargeAt = player.grenades < GRENADE_MAX_CARRIED ? now + GRENADE_RECHARGE_MS : 0;
+    player.lastGrenadeAt = -Infinity;
     player.lastDamageAt = now;
     player.spawnedAt = now;
     player.deadUntil = 0;
@@ -318,6 +380,7 @@ export class GameRoom {
     player.botBurstLeft = 0;
     player.botCoverUntil = 0;
     player.botPeekPauseUntil = 0;
+    player.botTargetSeenSince = 0;
   }
 
   private beginReload(player: PlayerState, now: number): void {
@@ -518,12 +581,182 @@ export class GameRoom {
     });
   }
 
+  private throwGrenade(player: PlayerState, rawYaw: number, rawPitch: number, now: number): void {
+    if (this.phase !== "PLAYING" || !player.alive
+      || ![rawYaw, rawPitch, now].every(Number.isFinite)) return;
+    if (player.grenades <= 0) return;
+    if (Number.isFinite(player.lastGrenadeAt) && now - player.lastGrenadeAt < GRENADE_COOLDOWN_MS) return;
+
+    player.yaw = wrapYaw(rawYaw);
+    player.pitch = clamp(rawPitch, -1.55, 1.55);
+    player.lastGrenadeAt = now;
+    player.grenades = Math.max(0, player.grenades - 1);
+    if (player.grenades < GRENADE_MAX_CARRIED && player.grenadeRechargeAt <= now) {
+      player.grenadeRechargeAt = now + GRENADE_RECHARGE_MS;
+    }
+    // Break thrower's spawn shield immediately on throw
+    player.spawnedAt = Math.min(player.spawnedAt, now - SPAWN_SHIELD_MS);
+
+    const aimDir = getAimDirection(player.yaw, player.pitch);
+    const eyeY = player.physics.crouching ? CROUCH_EYE_Y : STAND_EYE_Y;
+    const origin: Vec3 = {
+      x: player.physics.position.x + aimDir.x * 0.55,
+      y: player.physics.position.y + eyeY - 0.12 + aimDir.y * 0.35,
+      z: player.physics.position.z + aimDir.z * 0.55,
+    };
+    const velocity: Vec3 = {
+      x: aimDir.x * GRENADE_THROW_SPEED + player.physics.velocity.x * 0.2,
+      y: aimDir.y * GRENADE_THROW_SPEED + GRENADE_THROW_UP + player.physics.velocity.y * 0.12,
+      z: aimDir.z * GRENADE_THROW_SPEED + player.physics.velocity.z * 0.2,
+    };
+    this.grenades.push({
+      id: randomUUID(),
+      ownerId: player.id,
+      position: origin,
+      velocity,
+      thrownAt: now,
+      fuseEndsAt: now + GRENADE_FUSE_MS,
+    });
+  }
+
+  private tickGrenades(now: number): void {
+    const dt = FIXED_DT;
+    for (let index = this.grenades.length - 1; index >= 0; index--) {
+      const g = this.grenades[index]!;
+      g.velocity.y -= GRENADE_GRAVITY * dt;
+
+      // Move axis-by-axis with bounce against ARENA_BLOCKS
+      const nextX = g.position.x + g.velocity.x * dt;
+      if (this.grenadeCollides({ x: nextX, y: g.position.y, z: g.position.z })) {
+        g.velocity.x = -g.velocity.x * GRENADE_RESTITUTION;
+        g.velocity.z *= 0.85;
+      } else {
+        g.position.x = nextX;
+      }
+
+      const nextZ = g.position.z + g.velocity.z * dt;
+      if (this.grenadeCollides({ x: g.position.x, y: g.position.y, z: nextZ })) {
+        g.velocity.z = -g.velocity.z * GRENADE_RESTITUTION;
+        g.velocity.x *= 0.85;
+      } else {
+        g.position.z = nextZ;
+      }
+
+      const nextY = g.position.y + g.velocity.y * dt;
+      if (this.grenadeCollides({ x: g.position.x, y: nextY, z: g.position.z })) {
+        if (Math.abs(g.velocity.y) < 1.3) {
+          g.velocity.y = 0;
+        } else {
+          g.velocity.y = -g.velocity.y * GRENADE_RESTITUTION;
+        }
+        // Ground rolling damping
+        g.velocity.x *= 0.86;
+        g.velocity.z *= 0.86;
+      } else {
+        g.position.y = nextY;
+      }
+
+      if (g.position.y < KILL_PLANE_Y) {
+        this.grenades.splice(index, 1);
+        continue;
+      }
+
+      if (now >= g.fuseEndsAt) {
+        this.grenades.splice(index, 1);
+        this.detonateGrenade(g, now);
+      }
+    }
+  }
+
+  private grenadeCollides(pos: Vec3): boolean {
+    const r = GRENADE_RADIUS;
+    return ARENA_BLOCKS.some((box) =>
+      pos.x + r > box.min.x && pos.x - r < box.max.x
+      && pos.y + r > box.min.y && pos.y - r < box.max.y
+      && pos.z + r > box.min.z && pos.z - r < box.max.z,
+    );
+  }
+
+  private detonateGrenade(grenade: ActiveGrenade, now: number): void {
+    this.broadcast({
+      type: "explosion",
+      id: grenade.id,
+      ownerId: grenade.ownerId,
+      position: { ...grenade.position },
+      radius: GRENADE_BLAST_RADIUS,
+    });
+    if (this.phase !== "PLAYING") return;
+
+    const owner = this.getAllPlayers().find((p) => p.id === grenade.ownerId) ?? null;
+    for (const target of this.getAllPlayers()) {
+      if (!target.alive) continue;
+      const targetCenter: Vec3 = {
+        x: target.physics.position.x,
+        y: target.physics.position.y + (target.physics.crouching ? 0.58 : 0.9),
+        z: target.physics.position.z,
+      };
+      const dx = targetCenter.x - grenade.position.x;
+      const dy = targetCenter.y - grenade.position.y;
+      const dz = targetCenter.z - grenade.position.z;
+      const distance = Math.hypot(dx, dy, dz);
+      if (distance > GRENADE_BLAST_RADIUS) continue;
+
+      const t = clamp(distance / GRENADE_BLAST_RADIUS, 0, 1);
+      let damage = GRENADE_MAX_DAMAGE + (GRENADE_MIN_DAMAGE - GRENADE_MAX_DAMAGE) * t;
+
+      // Strict wall occlusion: ray-vs-AABB from blast center to target center mass
+      if (distance > 0.2 && !this.hasLineOfSight(grenade.position, targetCenter, distance)) {
+        damage *= 0.2;
+      }
+
+      // Self-damage capped at 0.5x max so players can't glitch kills
+      const isSelf = owner !== null && target.id === owner.id;
+      if (isSelf) {
+        damage = Math.min(damage * 0.5, GRENADE_MAX_DAMAGE * 0.5);
+        // Never self-kill directly to prevent abuse
+        if (target.health - damage <= 0) damage = Math.max(0, target.health - 1);
+      }
+      damage = Math.round(damage);
+      if (damage <= 0) continue;
+
+      if (owner && !isSelf) {
+        this.applyDamage(owner, target, damage, false, grenade.position, targetCenter, now, "grenade");
+      } else {
+        // Apply self damage without kill credit
+        target.health = Math.max(1, target.health - damage);
+        target.lastDamageAt = now;
+        const victimSocket = this.clients.get(target.id)?.socket;
+        if (victimSocket) {
+          this.send(victimSocket, {
+            type: "damage",
+            damage,
+            headshot: false,
+            source: grenade.position,
+            hitPoint: targetCenter,
+            weaponSlot: "grenade",
+          });
+        }
+      }
+    }
+  }
+
+  private publicGrenades(): PublicGrenade[] {
+    return this.grenades.map((g) => ({
+      id: g.id,
+      ownerId: g.ownerId,
+      position: { ...g.position },
+      velocity: { ...g.velocity },
+      fuseEndsAt: g.fuseEndsAt,
+      thrownAt: g.thrownAt,
+    }));
+  }
+
   private applyDamage(
     shooter: PlayerState, target: PlayerState, damage: number, headshot: boolean,
-    origin: Vec3, hitPoint: Vec3, now: number, weaponSlot: WeaponSlot, protectedAtShot = false,
+    origin: Vec3, hitPoint: Vec3, now: number, weaponSlot: WeaponSlot | "grenade", protectedAtShot = false,
   ): { damage: number; blocked: "shield" | null; isKill: boolean; remainingHp: number } | null {
     if (!target.alive || this.phase !== "PLAYING") return null;
-    const targetMaxHealth = target.bot ? BOT_MAX_HP : (WEAPONS[target.classId] ?? WEAPONS.triggerman).maxHealth;
+    const targetMaxHealth = (WEAPONS[target.classId] ?? WEAPONS.triggerman).maxHealth;
     target.maxHealth = targetMaxHealth;
     if (protectedAtShot || now - target.spawnedAt < SPAWN_SHIELD_MS) {
       const shooterSocket = this.clients.get(shooter.id)?.socket;
@@ -533,8 +766,7 @@ export class GameRoom {
       return { damage: 0, blocked: "shield", isKill: false, remainingHp: target.health };
     }
     const health = Number.isFinite(target.health) ? clamp(target.health, 0, targetMaxHealth) : targetMaxHealth;
-    // Bots deal 0.55x damage against humans, capped at 28 max damage per shot — they can still
-    // kill you if you stand in the open, but they never unfairly delete you instantaneously.
+    // Equal & fair damage rules for humans and bots alike (BOT_DAMAGE_MULTIPLIER = 1.0).
     let appliedDamage = Math.max(0, Number.isFinite(damage) ? damage : 0);
     if (shooter.bot && !target.bot) {
       appliedDamage = Math.min(Math.max(0, Number.isFinite(damage) ? damage * BOT_DAMAGE_MULTIPLIER : 0),
@@ -607,7 +839,7 @@ export class GameRoom {
     return frames[frames.length - 1] ?? null;
   }
 
-  private kill(killer: PlayerState, victim: PlayerState, headshot: boolean, now: number, weaponSlot: WeaponSlot): void {
+  private kill(killer: PlayerState, victim: PlayerState, headshot: boolean, now: number, weaponSlot: WeaponSlot | "grenade"): void {
     if (!victim.alive || killer === victim || this.phase !== "PLAYING") return;
     victim.alive = false;
     victim.respawnAt = now + RESPAWN_MS;
@@ -621,8 +853,8 @@ export class GameRoom {
     killer.kills = Math.max(0, (Number.isFinite(killer.kills) ? killer.kills : 0) + 1);
     killer.streak = Math.max(0, (Number.isFinite(killer.streak) ? killer.streak : 0) + 1);
     const airOrSlide = !killer.physics.onGround || killer.physics.isSliding;
-    const scoreAward = (weaponSlot === "knife" ? 125 : 100)
-      + (headshot ? 50 : 0) + (airOrSlide ? 25 : 0);
+    const baseScore = weaponSlot === "grenade" ? GRENADE_KILL_SCORE : weaponSlot === "knife" ? 125 : 100;
+    const scoreAward = baseScore + (headshot ? 50 : 0) + (airOrSlide ? 25 : 0);
     killer.score = Math.max(0, (Number.isFinite(killer.score) ? killer.score : 0) + scoreAward);
     if (headshot) {
       const headshots = Number.isFinite(killer.headshots) ? killer.headshots : 0;
@@ -630,12 +862,13 @@ export class GameRoom {
     }
     victim.deaths = Math.max(0, (Number.isFinite(victim.deaths) ? victim.deaths : 0) + 1);
     victim.streak = 0;
+    const weaponLabel = weaponSlot === "grenade" ? "[BOMB]" : weaponSlot === "knife" ? "[KNIFE]" : weapon.weaponName;
     victim.lastKiller = killer.name;
-    victim.lastWeapon = weaponSlot === "knife" ? "[KNIFE]" : weapon.weaponName;
+    victim.lastWeapon = weaponLabel;
     victim.inputs.length = 0;
     victim.heldInput = null;
     const event: KillEvent = {
-      killer: killer.name, victim: victim.name, weapon: weaponSlot === "knife" ? "[KNIFE]" : weapon.weaponName,
+      killer: killer.name, victim: victim.name, weapon: weaponLabel,
       headshot, multiKill, streak: killer.streak, scoreAward, airOrSlide,
     };
     this.broadcast({ type: "kill", event });
@@ -714,6 +947,7 @@ export class GameRoom {
 
     if (this.phase === "PLAYING") {
       for (const player of this.getAllPlayers()) this.tickPlayer(player, now);
+      this.tickGrenades(now);
     }
 
     for (const player of this.getAllPlayers()) {
@@ -727,12 +961,13 @@ export class GameRoom {
         || (player.history.length > 1 && now - player.history[0]!.time > HISTORY_MS)) player.history.shift();
     }
     this.sendServerPings(now);
-    if (now - this.lastSnapshotAt >= 50) {
+    if (now - this.lastSnapshotAt >= SNAPSHOT_INTERVAL_MS) {
       this.lastSnapshotAt = now;
       const players = this.getAllPlayers().map((player) => publicPlayer(player, now));
+      const grenades = this.publicGrenades();
       for (const { socket, player } of this.clients.values()) {
         this.send(socket, {
-          type: "snapshot", players, phase: this.phase,
+          type: "snapshot", players, grenades, phase: this.phase,
           timeLeft: this.timeLeft(now),
           lastProcessedSeq: player.lastProcessedSeq, serverTime: now,
         });
@@ -746,7 +981,18 @@ export class GameRoom {
       this.spawn(player, now);
       return;
     }
-    player.maxHealth = player.bot ? BOT_MAX_HP : WEAPONS[player.classId].maxHealth;
+    player.maxHealth = WEAPONS[player.classId].maxHealth;
+    // Auto-recharge frag grenades
+    if (player.grenades < GRENADE_MAX_CARRIED) {
+      if (player.grenadeRechargeAt <= 0) {
+        player.grenadeRechargeAt = now + GRENADE_RECHARGE_MS;
+      } else if (now >= player.grenadeRechargeAt) {
+        player.grenades = Math.min(GRENADE_MAX_CARRIED, player.grenades + 1);
+        player.grenadeRechargeAt = player.grenades < GRENADE_MAX_CARRIED ? now + GRENADE_RECHARGE_MS : 0;
+      }
+    } else {
+      player.grenadeRechargeAt = 0;
+    }
     if (!Number.isFinite(player.spawnedAt)) player.spawnedAt = now - SPAWN_SHIELD_MS;
     else if (player.spawnedAt > now) player.spawnedAt = now;
     if (!Number.isFinite(player.lastDamageAt)) player.lastDamageAt = now;
@@ -772,7 +1018,7 @@ export class GameRoom {
     player.streak = Math.max(0, Number.isFinite(player.streak) ? player.streak : 0);
     player.multiKills = Math.max(0, Number.isFinite(player.multiKills) ? player.multiKills : 0);
     const position = player.physics.position;
-    if (![position.x, position.y, position.z].every(Number.isFinite) || position.y < -8) {
+    if (![position.x, position.y, position.z].every(Number.isFinite) || position.y < KILL_PLANE_Y) {
       this.spawn(player, now);
       return;
     }
@@ -893,10 +1139,11 @@ export class GameRoom {
     let target = selected?.player;
     if (target?.id !== player.botTargetId) {
       player.botTargetId = target?.id ?? null;
-      // Bots wait 450–650ms after gaining line of sight before firing their first shot.
+      // Bots wait 320–450ms after gaining line of sight before firing their first shot.
       player.botReactionUntil = now + BOT_REACTION_MIN_MS + Math.random() * (BOT_REACTION_MAX_MS - BOT_REACTION_MIN_MS);
       player.botBurstLeft = 0;
       player.botCoverUntil = 0;
+      player.botTargetSeenSince = target ? now : 0;
     }
     if (target) {
       player.botLastKnownPosition = { ...target.physics.position };
@@ -1004,6 +1251,13 @@ export class GameRoom {
     if (bot.botBurstLeft <= 0) {
       bot.botCoverUntil = now + BOT_COVER_MIN_MS + Math.random() * (BOT_COVER_MAX_MS - BOT_COVER_MIN_MS);
     }
+    // Occasional smart frag grenade toss if player lingers at mid range
+    if (bot.grenades > 0 && now >= bot.botNextGrenadeAt && distance >= 8 && distance <= 26
+      && bot.botTargetSeenSince > 0 && now - bot.botTargetSeenSince > 2_500) {
+      bot.botNextGrenadeAt = now + BOT_GRENADE_COOLDOWN_MS + Math.random() * 6_000;
+      const arcPitch = clamp(bot.pitch + 0.22, -0.5, 0.85);
+      this.throwGrenade(bot, bot.yaw, arcPitch, now);
+    }
     const spread = BOT_SPREAD_MIN_RAD + Math.random() * (BOT_SPREAD_MAX_RAD - BOT_SPREAD_MIN_RAD);
     this.shoot(
       bot,
@@ -1060,6 +1314,7 @@ export class GameRoom {
 
   private resetMatch(now: number, announce = true): void {
     this.syncBots();
+    this.grenades.length = 0;
     this.phase = "PLAYING";
     this.phaseEndsAt = now + MATCH_MS;
     for (const player of this.getAllPlayers()) {

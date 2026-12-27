@@ -9,6 +9,7 @@ import { InputController, isTouchDevice } from "./input";
 import { NetworkClient } from "./network";
 import { GameRenderer } from "./renderer";
 import { loadSettings, saveSettings } from "./settings";
+import { VoiceChatManager } from "./voice";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("The application root element is missing.");
@@ -50,6 +51,10 @@ try {
     noteDamage: noop,
     noteShot: noop,
     noteKnifeAttack: noop,
+    noteJumpPad: noop,
+    setGrenades: noop,
+    spawnExplosion: noop,
+    setSpeakingIds: noop,
     addShotEvent: noop,
     addHitFeedback: noop,
   } as unknown as GameRenderer;
@@ -63,6 +68,8 @@ let fps = 0;
 let fpsWindowStart = performance.now();
 let nextAutomaticShot = 0;
 let nextKnifeAttack = 0;
+let nextGrenadeAt = 0;
+let nextGrenadeBeepAt = 0;
 let nextFootstep = 0;
 let wasSliding = false;
 let wasOnGround = true;
@@ -74,8 +81,28 @@ let latestTimeLeft = 240_000;
 
 const network = new NetworkClient(handleServerMessage, (status) => {
   hud.setConnectionStatus(status);
-  if (status === "disconnected") renderer.setPlayers([], null);
+  if (status === "disconnected") {
+    renderer.setPlayers([], null);
+    renderer.setGrenades([]);
+    voice.teardownAll();
+  }
 }, (message) => hud.showServerError(message));
+
+const voice = new VoiceChatManager(
+  (signal) => network.sendRtcSignal(signal),
+  (toast) => hud.showToast(toast),
+  () => syncVoiceHud(),
+);
+
+function syncVoiceHud(): void {
+  const speakingIds = new Set<string>();
+  for (const player of network.players) {
+    if (player.speaking || voice.isPlayerSpeaking(player.id)) speakingIds.add(player.id);
+  }
+  hud.setVoiceState(voice.isMicEnabled, voice.isSpeakerMuted, speakingIds);
+  renderer.setSpeakingIds(speakingIds);
+}
+
 const hud = new GameHud(hudRoot, audio, {
   play: (name, classId, roomCode) => {
     audio.unlock();
@@ -104,7 +131,28 @@ const hud = new GameHud(hudRoot, audio, {
     renderer.setBaseFov(settings.fov);
   },
   swapWeapon: () => network.toggleWeapon(),
+  throwGrenade: () => attemptGrenade(),
+  toggleMic: () => {
+    void toggleMicWithToast();
+  },
+  toggleSpeaker: () => {
+    toggleSpeakerWithToast();
+  },
 }, playerSettings);
+
+async function toggleMicWithToast(): Promise<void> {
+  audio.unlock();
+  const wasEnabled = voice.isMicEnabled;
+  const nowEnabled = await voice.toggleMic();
+  if (nowEnabled !== wasEnabled) {
+    hud.showToast(nowEnabled ? "MIC ON" : "MIC OFF");
+  }
+}
+
+function toggleSpeakerWithToast(): void {
+  const muted = voice.toggleSpeakerMute();
+  hud.showToast(muted ? "VOICE MUTED" : "VOICE ON");
+}
 
 input = new InputController(renderer.canvas, {
   shoot: () => attemptShot(),
@@ -118,6 +166,13 @@ input = new InputController(renderer.canvas, {
   locked: () => hud.setPaused(false),
   jump: () => audio.jump(),
   switchWeapon: () => network.toggleWeapon(),
+  throwGrenade: () => attemptGrenade(),
+  toggleVoice: () => {
+    void toggleMicWithToast();
+  },
+  toggleSpeaker: () => {
+    toggleSpeakerWithToast();
+  },
 }, hud.touchControls);
 input.setSensitivity(
   playerSettings.lookSensitivity,
@@ -135,15 +190,19 @@ function handleServerMessage(message: ServerMessage): void {
     latestTimeLeft = message.timeLeft;
     localName = message.name;
     hud.joined(message.id, message.name, message.roomCode);
+    voice.setLocalPlayer(message.id);
+    voice.syncPeers(message.players.filter((p) => !p.bot).map((p) => p.id));
     const local = message.players.find((player) => player.id === message.id);
     if (local) {
       input.setAim(local.yaw, local.pitch);
       localWasAlive = local.alive;
     }
     renderer.setPlayers(message.players, message.id, message.serverTime);
+    renderer.setGrenades(message.grenades, message.serverTime);
     hud.setPaused(false);
     audio.matchStart();
     syncMobileInput();
+    syncVoiceHud();
   } else if (message.type === "snapshot") {
     latestPhase = message.phase;
     latestTimeLeft = message.timeLeft;
@@ -151,15 +210,42 @@ function handleServerMessage(message: ServerMessage): void {
     if (local && !localWasAlive && local.alive) input.setAim(local.yaw, local.pitch);
     if (local) localWasAlive = local.alive;
     renderer.setPlayers(message.players, network.id, message.serverTime);
+    renderer.setGrenades(message.grenades, message.serverTime);
     syncMobileInput();
+    syncVoiceHud();
   } else if (message.type === "playerJoined") {
     renderer.setPlayers(
       [...network.players.filter((player) => player.id !== message.player.id), message.player],
       network.id,
       network.estimatedServerTime,
     );
+    if (!message.player.bot) {
+      voice.syncPeers(network.players.filter((p) => !p.bot).map((p) => p.id));
+    }
   } else if (message.type === "playerLeft") {
+    voice.removePeer(message.id);
     renderer.setPlayers(network.players, network.id, network.estimatedServerTime);
+    syncVoiceHud();
+  } else if (message.type === "explosion") {
+    renderer.spawnExplosion(message.position, message.radius);
+    const local = localPlayer();
+    const distance = local
+      ? Math.hypot(local.position.x - message.position.x, local.position.y - message.position.y, local.position.z - message.position.z)
+      : 0;
+    const pan = local && distance > 0
+      ? ((message.position.x - local.position.x) * Math.cos(local.yaw)
+        - (message.position.z - local.position.z) * Math.sin(local.yaw)) / distance
+      : 0;
+    audio.explosion(distance, pan);
+  } else if (message.type === "rtc-offer") {
+    void voice.handleOffer(message.fromId, message.sdp);
+  } else if (message.type === "rtc-answer") {
+    void voice.handleAnswer(message.fromId, message.sdp);
+  } else if (message.type === "rtc-ice") {
+    void voice.handleIce(message.fromId, message.candidate);
+  } else if (message.type === "rtc-state") {
+    voice.handleRemoteState(message.fromId, message.speaking, message.muted);
+    syncVoiceHud();
   } else if (message.type === "hit") {
     hud.showHit(message.headshot, message.blocked);
     if (message.weaponSlot === "knife") audio.knifeImpact();
@@ -287,6 +373,18 @@ function aimSnapshot() {
   return aim;
 }
 
+function attemptGrenade(): void {
+  if (!network.isConnected || latestPhase !== "PLAYING") return;
+  const player = localPlayer();
+  if (!player || !player.alive || player.grenades <= 0) return;
+  const now = performance.now();
+  if (now < nextGrenadeAt) return;
+  nextGrenadeAt = now + 700;
+  const aim = input.snapshot();
+  network.throwGrenade(aim.yaw, aim.pitch);
+  audio.grenadeThrow();
+}
+
 function attemptShot(): void {
   if (!network.isConnected) return;
   const aim = aimSnapshot();
@@ -347,6 +445,27 @@ function updateFrame(now: number): void {
     accumulator -= FIXED_DT;
   }
 
+  if (network.consumeJumpPadEvent()) {
+    audio.jumpPad();
+    renderer.noteJumpPad();
+  }
+
+  // Subtle accelerating grenade fuse beep for active nearby grenades
+  const beepNow = performance.now();
+  if (network.grenades.length > 0 && beepNow >= nextGrenadeBeepAt) {
+    const serverNow = network.estimatedServerTime;
+    let soonest = Infinity;
+    for (const g of network.grenades) {
+      const rem = g.fuseEndsAt - serverNow;
+      if (rem > 0 && rem < soonest) soonest = rem;
+    }
+    if (Number.isFinite(soonest)) {
+      const urgency = Math.max(0, Math.min(1, 1 - soonest / 2_200));
+      audio.grenadeBeep(urgency);
+      nextGrenadeBeepAt = beepNow + (soonest < 650 ? 130 : soonest < 1_300 ? 240 : 420);
+    }
+  }
+
   const player = localPlayer();
   if (player) {
     if (player.reloading && !wasReloading) audio.reload(WEAPONS[player.classId].reloadMs);
@@ -375,10 +494,12 @@ function updateFrame(now: number): void {
     fpsWindowStart = now;
   }
   const aim = aimSnapshot();
+  const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
+  const smoothPos = network.getInterpolatedPosition(alpha, delta) ?? network.predictedPosition;
   const mobileActive = hud.update(network.players, latestPhase, latestTimeLeft, fps, aim.ads);
   input.setMobileActive(mobileActive);
   renderer.update(
-    now, delta, player, network.predictedPosition,
+    now, delta, player, smoothPos,
     aim.yaw, aim.pitch, aim.ads, input.isLocked,
     network.renderServerTime,
   );
@@ -396,6 +517,7 @@ function clampAngle(angle: number, limit: number): number {
 
 window.addEventListener("beforeunload", () => {
   input.dispose();
+  voice.dispose();
   network.disconnect();
   renderer.dispose();
 });
