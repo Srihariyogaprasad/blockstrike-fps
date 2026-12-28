@@ -1,6 +1,6 @@
 import type { AABB, JumpPad, LadderZone, Vec3 } from "../types";
 import { ARENA_BLOCKS, BOT_WAYPOINTS, JUMP_PADS, LADDER_ZONES, SPAWN_POINTS } from "../map";
-import { ladderAt } from "./builder";
+import { block, ladderAt } from "./builder";
 
 // IRONWORKS 120: the flagship 96x96 layout scaled to 120x120 (x/z only;
 // heights, jump arcs and ladder geometry stay exactly as vetted).
@@ -18,7 +18,14 @@ const scaleXZ = (p: Vec3): Vec3 => ({ x: p.x * S, y: p.y, z: p.z * S });
 
 export const IRONWORKS_SIZE = 120;
 
-export const IRONWORKS_BLOCKS: AABB[] = ARENA_BLOCKS.map(scaleBlock);
+export const IRONWORKS_BLOCKS: AABB[] = [
+  ...ARENA_BLOCKS.map(scaleBlock),
+  // Alloy crate stacks in the outer lanes (colliders match renderer barrels/crates).
+  block(-52, 0, -26, 2.4, 1.3, 2.4, "crate"),
+  block(52, 0, 26, 2.4, 1.3, 2.4, "crate"),
+  block(-26, 0, 52, 2.4, 1.3, 2.4, "crate"),
+  block(26, 0, -52, 2.4, 1.3, 2.4, "crate"),
+];
 
 export const IRONWORKS_LADDERS: LadderZone[] = [
   ...LADDER_ZONES.map((zone) => ({

@@ -56,6 +56,11 @@ export const SUNSTONE_BLOCKS: AABB[] = [
   ...cornerBuilding(1, 1),
   ...balcony(-1),
   ...balcony(1),
+  // Plaza corner planters (colliders match the renderer palm planters).
+  block(-7.2, 1.8, -7.2, 1.7, 0.85, 1.7, "crate"),
+  block(7.2, 1.8, -7.2, 1.7, 0.85, 1.7, "crate"),
+  block(-7.2, 1.8, 7.2, 1.7, 0.85, 1.7, "crate"),
+  block(7.2, 1.8, 7.2, 1.7, 0.85, 1.7, "crate"),
   // Market-lane cover crates
   block(-16, 0, -18, 3, 1.2, 3, "crate"),
   block(16, 0, -18, 3, 1.2, 3, "crate"),

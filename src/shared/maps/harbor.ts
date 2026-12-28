@@ -32,6 +32,11 @@ export const HARBOR_BLOCKS: AABB[] = [
   block(0, 5.7, 0, 3.2, 1.0, 3.2, "crate"),
   ...stairsX(0, -21, -5.4, 0, 5.7, 5, 12, "platform"),
   ...stairsX(0, 21, 5.4, 0, 5.7, 5, 12, "platform"),
+  // Cargo pallet stacks in the outer corners (colliders match renderer pallets).
+  block(-38, 0, -38, 2.6, 1.05, 2.6, "crate"),
+  block(38, 0, -38, 2.6, 1.05, 2.6, "crate"),
+  block(-38, 0, 38, 2.6, 1.05, 2.6, "crate"),
+  block(38, 0, 38, 2.6, 1.05, 2.6, "crate"),
   // Lane cover crates
   block(-14, 0, -12, 3, 1.2, 3, "crate"),
   block(14, 0, -12, 3, 1.2, 3, "crate"),

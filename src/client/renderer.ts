@@ -736,8 +736,20 @@ export class GameRenderer {
       disposeObject(root);
     }
     this.worldRoots.length = 0;
+    // Dispose this map's mural texture/material so switches leak nothing.
+    for (const key of [...this.avatarTextures.keys()]) {
+      if (!key.startsWith("mural-")) continue;
+      this.avatarTextures.get(key)?.dispose();
+      this.avatarTextures.delete(key);
+      const muralMat = this.materials.get(key);
+      muralMat?.dispose();
+      this.materials.delete(key);
+    }
     this.jumpPadRings.length = 0;
     this.beaconLights.length = 0;
+    this.fountainWater = null;
+    this.swayMeshes.length = 0;
+    this.lighthousePivot = null;
     this.clouds.length = 0;
     this.banners.length = 0;
     this.turbines.length = 0;
@@ -1200,6 +1212,17 @@ export class GameRenderer {
     }
     for (const turbine of this.turbines) {
       turbine.rotor.rotation.z = now * turbine.speed + turbine.phase;
+    }
+    if (this.fountainWater) {
+      const waterMat = this.fountainWater.material as THREE.MeshStandardMaterial;
+      waterMat.opacity = 0.72 + Math.sin(now * 0.0022) * 0.12;
+      this.fountainWater.position.y = 1.9 + Math.sin(now * 0.0016) * 0.015;
+    }
+    for (const sway of this.swayMeshes) {
+      sway.mesh.rotation.z = 0.1 + Math.sin(now * 0.001 + sway.phase) * 0.045;
+    }
+    if (this.lighthousePivot) {
+      this.lighthousePivot.rotation.y = now * 0.00035;
     }
     this.holoRings.forEach((ring, index) => {
       ring.rotation.y = now * (index === 0 ? 0.00028 : -0.00019);
@@ -1768,16 +1791,17 @@ export class GameRenderer {
       floor: theme.floor, wall: theme.wall, cover: theme.cover, crate: theme.crate, platform: theme.platform,
     };
     for (const block of this.mapDef.blocks) {
-      const materialKey = `map:${block.material}`;
+      const materialKey = `map:${this.mapDef.id}:${block.material}`;
       let material = this.materials.get(materialKey);
       if (!material) {
+        const wetDock = this.mapDef.id === "harbor" && block.material === "floor";
         material = new THREE.MeshStandardMaterial({
           map: textureByType[block.material]!,
           bumpMap: this.floorBump,
           bumpScale: block.material === "floor" ? 0.04 : block.material === "wall" ? 0.055 : 0.03,
           color: colors[block.material]!,
-          roughness: block.material === "crate" ? 0.85 : 0.9,
-          metalness: block.material === "platform" ? 0.08 : 0.02,
+          roughness: wetDock ? 0.32 : block.material === "crate" ? 0.85 : 0.9,
+          metalness: wetDock ? 0.18 : block.material === "platform" ? 0.08 : 0.02,
         });
         this.materials.set(materialKey, material);
       }
@@ -1793,6 +1817,353 @@ export class GameRenderer {
     }
     this.addWallTrim();
     this.addMapDecals();
+    this.createWallMurals();
+    this.createMapLandmarks();
+  }
+
+  private fountainWater: THREE.Mesh | null = null;
+  private readonly swayMeshes: { mesh: THREE.Mesh; phase: number }[] = [];
+  private lighthousePivot: THREE.Group | null = null;
+
+  private makeMuralTexture(mapId: MapId): THREE.CanvasTexture {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 256;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      if (mapId === "ironworks") {
+        ctx.fillStyle = "rgba(22,26,32,0.94)";
+        ctx.fillRect(0, 0, 1024, 256);
+        ctx.strokeStyle = "#ff3b1f";
+        ctx.lineWidth = 8;
+        ctx.strokeRect(10, 10, 1004, 236);
+        // Hazard corner brackets.
+        ctx.fillStyle = "#f5c518";
+        for (const [x, y] of [[18, 18], [958, 18], [18, 196], [958, 196]] as const) {
+          for (let i = 0; i < 4; i++) {
+            ctx.save();
+            ctx.translate(x + i * 14, y + 8);
+            ctx.rotate(-0.7);
+            ctx.fillRect(-7, -4, 8, 26);
+            ctx.restore();
+          }
+        }
+        ctx.fillStyle = "#9aa3ad";
+        for (const [x, y] of [[34, 34], [990, 34], [34, 222], [990, 222]] as const) {
+          ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#f59e0b";
+        ctx.font = "700 34px Arial, sans-serif";
+        ctx.fillText("C R E A T E D   B Y", 512, 84);
+        ctx.fillStyle = "#f2f1ec";
+        ctx.font = "900 84px Arial, sans-serif";
+        ctx.fillText("SRIHARI YOGAPRASAD", 512, 182);
+      } else if (mapId === "sunstone") {
+        ctx.fillStyle = "#f3e5c3";
+        ctx.fillRect(0, 0, 1024, 256);
+        ctx.strokeStyle = "#b3542e";
+        ctx.lineWidth = 7;
+        ctx.strokeRect(14, 14, 996, 228);
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(30, 30, 964, 196);
+        ctx.fillStyle = "#b3542e";
+        for (let x = 52; x < 990; x += 46) {
+          for (const y of [44, 212]) {
+            ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+            ctx.fillRect(-8, -8, 16, 16); ctx.restore();
+          }
+        }
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#b3542e";
+        ctx.font = "700 32px Georgia, serif";
+        ctx.fillText("· CREATED BY ·", 512, 96);
+        ctx.fillStyle = "#4a2c14";
+        ctx.font = "900 80px Georgia, serif";
+        ctx.fillText("SRIHARI YOGAPRASAD", 512, 186);
+      } else {
+        ctx.fillStyle = "rgba(7, 20, 34, 0.92)";
+        ctx.fillRect(0, 0, 1024, 256);
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = 5;
+        ctx.strokeRect(12, 12, 1000, 232);
+        ctx.textAlign = "center";
+        ctx.shadowColor = "#22d3ee";
+        ctx.shadowBlur = 22;
+        ctx.fillStyle = "#f59e0b";
+        ctx.font = "700 34px Arial, sans-serif";
+        ctx.fillText("C R E A T E D   B Y", 512, 86);
+        ctx.fillStyle = "#bdf3ff";
+        ctx.font = "900 84px Arial, sans-serif";
+        ctx.fillText("SRIHARI YOGAPRASAD", 512, 184);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "#f59e0b";
+        ctx.fillRect(212, 206, 600, 8);
+      }
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return texture;
+  }
+
+  private createWallMurals(): void {
+    const mapId = this.mapDef.id;
+    const placements: { pos: [number, number, number]; rotY: number; w: number; h: number }[] =
+      mapId === "ironworks"
+        ? [
+          { pos: [0, 3.4, -58.96], rotY: 0, w: 20, h: 4.4 },
+          { pos: [0, 3.4, 58.96], rotY: Math.PI, w: 20, h: 4.4 },
+          { pos: [-58.96, 3.4, 0], rotY: Math.PI / 2, w: 20, h: 4.4 },
+          { pos: [58.96, 3.4, 0], rotY: -Math.PI / 2, w: 20, h: 4.4 },
+          { pos: [-43.7, 1.7, -29.96], rotY: 0, w: 6.5, h: 2.2 },
+          { pos: [43.7, 1.7, 29.96], rotY: Math.PI, w: 6.5, h: 2.2 },
+        ]
+        : mapId === "sunstone"
+          ? [
+            { pos: [0, 3.2, -50.96], rotY: 0, w: 18, h: 4 },
+            { pos: [0, 3.2, 50.96], rotY: Math.PI, w: 18, h: 4 },
+            { pos: [-50.96, 3.2, 0], rotY: Math.PI / 2, w: 18, h: 4 },
+            { pos: [50.96, 3.2, 0], rotY: -Math.PI / 2, w: 18, h: 4 },
+            { pos: [0, 0.9, 9.03], rotY: 0, w: 11, h: 1.5 },
+            { pos: [-25.96, 1.7, -29.2], rotY: Math.PI / 2, w: 5, h: 2 },
+          ]
+          : [
+            { pos: [0, 3.2, -50.96], rotY: 0, w: 18, h: 4 },
+            { pos: [0, 3.2, 50.96], rotY: Math.PI, w: 18, h: 4 },
+            { pos: [-50.96, 3.2, 0], rotY: Math.PI / 2, w: 18, h: 4 },
+            { pos: [50.96, 3.2, 0], rotY: -Math.PI / 2, w: 18, h: 4 },
+            { pos: [-28, 1.3, -21.46], rotY: 0, w: 16, h: 2.2 },
+          ];
+    const texture = this.makeMuralTexture(mapId);
+    this.avatarTextures.set(`mural-${mapId}`, texture);
+    const material = new THREE.MeshBasicMaterial({
+      map: texture, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, toneMapped: false,
+    });
+    this.materials.set(`mural-${mapId}`, material);
+    for (const spot of placements) {
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(spot.w, spot.h), material);
+      plane.position.set(spot.pos[0], spot.pos[1], spot.pos[2]);
+      plane.rotation.y = spot.rotY;
+      this.scene.add(plane);
+      this.worldRoots.push(plane);
+    }
+  }
+
+  private createMapLandmarks(): void {
+    const mapId = this.mapDef.id;
+    const box = (material: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number): THREE.Mesh => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), material);
+      mesh.position.set(x, y, z);
+      this.scene.add(mesh);
+      this.worldRoots.push(mesh);
+      return mesh;
+    };
+    if (mapId === "ironworks") {
+      const steel = this.getStandardMaterial("landmark-steel", "#5d6874", 0.45);
+      const darkSteel = this.getStandardMaterial("landmark-darksteel", "#39414a", 0.5);
+      const amberGlow = this.getBasicMaterial("furnace-glow", "#ff8c2e", 0.95);
+      // Overhead gantry crane spanning the arena (visual silhouette only).
+      box(darkSteel, 1.4, 26, 1.4, -52, 12, -38);
+      box(darkSteel, 1.4, 26, 1.4, 52, 12, -38);
+      box(steel, 108, 1.6, 1.6, 0, 25.4, -38);
+      box(steel, 108, 0.7, 0.7, 0, 23.8, -38);
+      for (let x = -48; x <= 48; x += 12) box(darkSteel, 0.5, 2.2, 0.5, x, 24.6, -38);
+      box(amberGlow, 3.4, 1.4, 2.2, -8, 24.2, -38);
+      box(darkSteel, 0.22, 9, 0.22, -8, 19.4, -38);
+      box(amberGlow, 1.1, 1.1, 1.1, -8, 14.6, -38);
+      // Turbine hall exhaust fans on the flank walls (reuse turbine spin list).
+      const fanFrame = this.getStandardMaterial("fan-frame", "#4b555f", 0.5);
+      const fanBlade = this.getStandardMaterial("fan-blade", "#9aa7b1", 0.4);
+      for (const side of [-1, 1]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.22, 8, 20), fanFrame);
+        ring.position.set(side * 58.4, 6.5, 0);
+        ring.rotation.y = Math.PI / 2;
+        this.scene.add(ring);
+        this.worldRoots.push(ring);
+        const rotor = new THREE.Group();
+        rotor.position.set(side * 58.4, 6.5, 0);
+        rotor.rotation.y = Math.PI / 2;
+        for (let blade = 0; blade < 3; blade++) {
+          const vane = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.3, 0.5), fanBlade);
+          vane.position.y = 1.25;
+          const holder = new THREE.Group();
+          holder.rotation.z = blade * (Math.PI * 2 / 3);
+          holder.add(vane);
+          rotor.add(holder);
+        }
+        this.scene.add(rotor);
+        this.worldRoots.push(rotor);
+        this.turbines.push({ rotor, phase: side, speed: side * 0.004 });
+      }
+      // Glowing furnace vents + instanced oil barrels by the new crate stacks.
+      for (const [x, z] of [[-52, -30], [52, 30], [-30, 52], [30, -52]] as const) {
+        box(amberGlow, 1.8, 0.5, 0.4, x, 0.45, z);
+      }
+      const barrelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.92, 10);
+      const barrelMat = this.getStandardMaterial("oil-barrel", "#7a4a26", 0.55);
+      const barrels = new THREE.InstancedMesh(barrelGeo, barrelMat, 16);
+      const m = new THREE.Matrix4();
+      const spots: [number, number][] = [
+        [-50.2, -27.6], [-49.4, -24.4], [50.2, 27.6], [49.4, 24.4],
+        [-27.6, 50.2], [-24.4, 49.4], [27.6, -50.2], [24.4, -49.4],
+      ];
+      let bi = 0;
+      for (const [x, z] of spots) {
+        for (const [ox, oz] of [[0, 0], [0.78, 0.3]] as const) {
+          m.makeTranslation(x + ox, 0.46, z + oz);
+          barrels.setMatrixAt(bi++, m);
+        }
+      }
+      barrels.count = bi;
+      barrels.instanceMatrix.needsUpdate = true;
+      this.scene.add(barrels);
+      this.worldRoots.push(barrels);
+    } else if (mapId === "sunstone") {
+      // Fountain: shimmering basin on the plaza + pedestal above the center crate.
+      const waterMat = new THREE.MeshStandardMaterial({
+        color: "#1fb6b8", transparent: true, opacity: 0.78, roughness: 0.15, metalness: 0.1,
+      });
+      const water = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.6, 0.14, 24), waterMat);
+      water.position.set(0, 1.9, 0);
+      this.scene.add(water);
+      this.worldRoots.push(water);
+      this.fountainWater = water;
+      const stone = this.getStandardMaterial("fountain-stone", "#d9c8a3", 0.85);
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.85, 1.5, 10), stone);
+      pedestal.position.set(0, 3.6, 0);
+      this.scene.add(pedestal);
+      this.worldRoots.push(pedestal);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 0.7, 0.5, 12), stone);
+      bowl.position.set(0, 4.45, 0);
+      this.scene.add(bowl);
+      this.worldRoots.push(bowl);
+      // Palms in the plaza corner planters.
+      const trunkMat = this.getStandardMaterial("palm-trunk", "#8a6844", 0.9);
+      const leafMat = this.getBasicMaterial("palm-leaf", "#4d7c4a", 0.9);
+      leafMat.side = THREE.DoubleSide;
+      for (const [x, z] of [[-7.2, -7.2], [7.2, -7.2], [-7.2, 7.2], [7.2, 7.2]] as const) {
+        const palm = new THREE.Group();
+        palm.position.set(x, 2.65, z);
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.2, 3.1, 7), trunkMat);
+        trunk.position.y = 1.55;
+        trunk.rotation.z = 0.12;
+        palm.add(trunk);
+        for (let i = 0; i < 6; i++) {
+          const leaf = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.5), leafMat);
+          leaf.position.y = 3.15;
+          leaf.rotation.set(-0.7, (i / 6) * Math.PI * 2, 0);
+          leaf.translateX(0.9);
+          palm.add(leaf);
+        }
+        this.scene.add(palm);
+        this.worldRoots.push(palm);
+        this.banners.push({ pivot: palm, phase: x + z });
+      }
+      // Woven market canopies swaying over lanes (visual only).
+      const canopyColors = ["#c2571f", "#8c2f39", "#1f7a72", "#e8dcc0"];
+      const canopySpots: [number, number, number, number][] = [
+        [-38, 4.7, 0, 6], [38, 4.7, 0, 6], [-16, 4.4, -18, 5], [16, 4.4, 18, 5],
+      ];
+      canopySpots.forEach(([x, y, z, w], i) => {
+        const pivot = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, w * 0.62),
+          new THREE.MeshStandardMaterial({ color: canopyColors[i % canopyColors.length]!, side: THREE.DoubleSide, roughness: 0.9 }),
+        );
+        pivot.position.set(x, y, z);
+        pivot.rotation.x = -Math.PI / 2 + 0.16;
+        pivot.rotation.z = 0.1;
+        this.scene.add(pivot);
+        this.worldRoots.push(pivot);
+        this.swayMeshes.push({ mesh: pivot, phase: i * 1.7 });
+      });
+      // Warm brass lanterns under the balconies (instanced, emissive look).
+      const lanternGeo = new THREE.SphereGeometry(0.17, 8, 6);
+      const lanternMat = this.getBasicMaterial("brass-lantern", "#ffb75e", 0.95);
+      const lanterns = new THREE.InstancedMesh(lanternGeo, lanternMat, 12);
+      const lm = new THREE.Matrix4();
+      let li = 0;
+      for (const sx of [-30, 30]) {
+        for (let j = -1; j <= 1; j++) {
+          lm.makeTranslation(sx + (sx < 0 ? 3.6 : -3.6), 3.1, j * 4.5);
+          lanterns.setMatrixAt(li++, lm);
+        }
+      }
+      lanterns.count = li;
+      lanterns.instanceMatrix.needsUpdate = true;
+      this.scene.add(lanterns);
+      this.worldRoots.push(lanterns);
+      // Distant desert mesas.
+      const mesaMat = this.getStandardMaterial("desert-mesa", "#b07a4e", 1);
+      for (const [x, z, r] of [[-135, -70, 34], [125, -95, 42], [60, -150, 30]] as const) {
+        const mesa = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.72, r, 26, 7), mesaMat);
+        mesa.position.set(x, 10, z);
+        this.scene.add(mesa);
+        this.worldRoots.push(mesa);
+      }
+    } else {
+      // Ocean surround + lighthouse with rotating beam.
+      const ocean = new THREE.Mesh(
+        new THREE.PlaneGeometry(760, 760),
+        new THREE.MeshStandardMaterial({ color: "#0e4258", roughness: 0.22, metalness: 0.15, transparent: true, opacity: 0.96 }),
+      );
+      ocean.rotation.x = -Math.PI / 2;
+      ocean.position.y = -3.4;
+      this.scene.add(ocean);
+      this.worldRoots.push(ocean);
+      const lhWhite = this.getStandardMaterial("lighthouse-white", "#e8e4da", 0.7);
+      const lhRed = this.getStandardMaterial("lighthouse-red", "#c23a28", 0.7);
+      const lighthouse = new THREE.Group();
+      lighthouse.position.set(88, -3.4, -66);
+      for (let seg = 0; seg < 4; seg++) {
+        const piece = new THREE.Mesh(
+          new THREE.CylinderGeometry(2.6 - seg * 0.3, 3 - seg * 0.3, 6.5, 12),
+          seg % 2 === 0 ? lhWhite : lhRed,
+        );
+        piece.position.y = 3.25 + seg * 6.5;
+        lighthouse.add(piece);
+      }
+      const lampMat = this.getBasicMaterial("lighthouse-lamp", "#ffe9a8", 1);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(1.5, 12, 10), lampMat);
+      lamp.position.y = 27.5;
+      lighthouse.add(lamp);
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: "#bfeaff", transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const beamPivot = new THREE.Group();
+      beamPivot.position.y = 27.5;
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 2.6, 34, 10, 1, true), beamMat);
+      beam.rotation.z = Math.PI / 2;
+      beam.position.x = 17;
+      beamPivot.add(beam);
+      lighthouse.add(beamPivot);
+      this.lighthousePivot = beamPivot;
+      this.scene.add(lighthouse);
+      this.worldRoots.push(lighthouse);
+      // Dockside gantry cranes outside the quay.
+      const craneBlue = this.getStandardMaterial("crane-blue", "#2b6cb0", 0.5);
+      const craneOrange = this.getStandardMaterial("crane-orange", "#dd6b20", 0.5);
+      for (const [cx, cz, mat] of [[80, 34, craneBlue], [-84, -24, craneOrange]] as const) {
+        box(mat, 1.6, 30, 1.6, cx - 9, 12, cz);
+        box(mat, 1.6, 30, 1.6, cx + 9, 12, cz);
+        box(mat, 26, 2, 2, cx, 27, cz);
+        const boom = box(mat, 22, 1.2, 1.2, cx - 6, 31.5, cz);
+        boom.rotation.z = 0.35;
+        box(craneOrange, 0.3, 12, 0.3, cx - 16, 22, cz);
+      }
+      // Cyan/amber strip lights along the central gantry deck edges.
+      const stripCyan = this.getBasicMaterial("dock-strip-cyan", "#22d3ee", 0.95);
+      const stripAmber = this.getBasicMaterial("dock-strip-amber", "#f59e0b", 0.95);
+      box(stripCyan, 0.24, 0.18, 43, -4.9, 5.85, 0);
+      box(stripCyan, 0.24, 0.18, 43, 4.9, 5.85, 0);
+      box(stripAmber, 9.6, 0.16, 0.24, 0, 5.85, -21.8);
+      box(stripAmber, 9.6, 0.16, 0.24, 0, 5.85, 21.8);
+      // Pallet tops on the new corner stacks.
+      const palletMat = this.getStandardMaterial("cargo-pallet", "#9a7b4f", 0.9);
+      for (const [x, z] of [[-38, -38], [38, -38], [-38, 38], [38, 38]] as const) {
+        box(palletMat, 2.3, 0.22, 2.3, x, 1.16, z);
+      }
+    }
   }
 
   private addWallTrim(): void {
@@ -2032,12 +2403,12 @@ export class GameRenderer {
   private createSiteMarkersAndWatchtowers(): void {
     // Dispose previous rebuild's marker textures/materials (map-switch leak guard).
     for (const key of [...this.avatarTextures.keys()]) {
-      if (!key.startsWith("site-marker")) continue;
+      if (!key.startsWith("site-marker") && !key.startsWith("mural-")) continue;
       this.avatarTextures.get(key)?.dispose();
       this.avatarTextures.delete(key);
     }
     for (const key of [...this.materials.keys()]) {
-      if (!key.startsWith("site-marker")) continue;
+      if (!key.startsWith("site-marker") && !key.startsWith("mural-")) continue;
       this.materials.get(key)?.dispose();
       this.materials.delete(key);
     }
