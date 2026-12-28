@@ -62,6 +62,8 @@ try {
     setGraphicsQuality: noop,
     setLocalSkin: noop,
     inspectWeapon: noop,
+    setMenuParallax: noop,
+    beginDiveIn: noop,
     currentMapId: "ironworks",
   } as unknown as GameRenderer;
 }
@@ -122,7 +124,9 @@ function syncVoiceHud(): void {
 const hud = new GameHud(hudRoot, audio, {
   play: (name, classId, roomCode, mapId, mode) => {
     audio.unlock();
+    audio.uiLaunch();
     voice.unlockPlayback();
+    renderer.beginDiveIn();
     localName = name;
     network.setPreferred(mapId, mode);
     network.connect(name, classId, roomCode, playerSettings.skinId);
@@ -130,6 +134,8 @@ const hud = new GameHud(hudRoot, audio, {
   },
   reconnect: () => network.reconnectNow(),
   resume: () => {
+    audio.uiLaunch();
+    renderer.beginDiveIn();
     if (touchMode) {
       hud.setPaused(false);
       syncMobileInput();
@@ -171,6 +177,11 @@ const hud = new GameHud(hudRoot, audio, {
   },
   weaponPreview: (classId, skinId) => renderer.captureWeaponPreview(classId, skinId),
   micLevel: () => voice.getMicLevel(),
+  leaveToLobby: () => {
+    hud.showLobby();
+    network.disconnect();
+    voice.teardownAll();
+  },
 }, playerSettings);
 
 renderer.setGraphicsQuality(playerSettings.graphicsQuality);
@@ -237,11 +248,23 @@ renderer.canvas.addEventListener("click", () => {
   if (!touchMode && network.isConnected && !input.isLocked) input.requestPointerLock();
 });
 
+// Desktop menu mouse parallax (±1 normalized) for the cinematic orbit.
+if (!touchMode) {
+  window.addEventListener("mousemove", (event) => {
+    if (input.isLocked) return;
+    renderer.setMenuParallax(
+      (event.clientX / Math.max(1, window.innerWidth)) * 2 - 1,
+      (event.clientY / Math.max(1, window.innerHeight)) * 2 - 1,
+    );
+  }, { passive: true });
+}
+
 function applyMap(mapId: MapId, mode: GameMode): void {
   const def = getMap(mapId);
   if (renderer.currentMapId !== mapId) renderer.setMap(mapId);
   hud.setMapData(def.blocks, def.size, def.jumpPads);
   hud.setMode(mode);
+  hud.setPauseInfo(def.name, mode);
 }
 
 function handleServerMessage(message: ServerMessage): void {

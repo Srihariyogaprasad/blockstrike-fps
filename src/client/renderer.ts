@@ -542,6 +542,28 @@ export class GameRenderer {
   private disposed = false;
   private mapDef: MapDefinition = getMap("ironworks");
   private localSkinId: SkinId = "slate";
+  private menuParallaxX = 0;
+  private menuParallaxY = 0;
+  private menuParallaxTargetX = 0;
+  private menuParallaxTargetY = 0;
+  private diveArmed = false;
+  private diveUntil = 0;
+  private readonly diveFromPos = new THREE.Vector3();
+  private readonly diveFromQuat = new THREE.Quaternion();
+  private readonly diveEuler = new THREE.Euler(0, 0, 0, "YXZ");
+  private readonly diveQuat = new THREE.Quaternion();
+
+  /** Mouse parallax targets while the menu camera orbits (-1..1 each axis). */
+  setMenuParallax(nx: number, ny: number): void {
+    this.menuParallaxTargetX = Math.max(-1, Math.min(1, nx));
+    this.menuParallaxTargetY = Math.max(-1, Math.min(1, ny));
+  }
+
+  /** Arm the ~350ms cinematic dive from the menu orbit into first-person. */
+  beginDiveIn(): void {
+    this.diveArmed = true;
+    this.diveUntil = 0;
+  }
   private inspectUntil = 0;
   private particleScale = 1;
 
@@ -1099,15 +1121,47 @@ export class GameRenderer {
       this.camera.rotation.order = "YXZ";
       this.camera.rotation.y = yaw;
       this.camera.rotation.x = pitch;
+      // Cinematic dive-in: blend from the menu orbit pose into FPS view.
+      if (this.diveArmed && this.diveUntil === 0) {
+        // diveFromPos/Quat hold the last menu-orbit pose (stored below).
+        this.diveUntil = now + 350;
+        this.diveArmed = false;
+      }
+      if (this.diveUntil > now) {
+        const raw = Math.max(0, 1 - (this.diveUntil - now) / 350);
+        const eased = 1 - (1 - raw) ** 3;
+        this.diveEuler.set(pitch, yaw, 0);
+        this.diveQuat.setFromEuler(this.diveEuler);
+        this.camera.position.lerpVectors(
+          this.diveFromPos,
+          this.scratchVecA.set(
+            position.x,
+            position.y + (localPlayer.crouching ? CROUCH_EYE_Y : STAND_EYE_Y) - this.landingDip,
+            position.z,
+          ),
+          eased,
+        );
+        this.camera.quaternion.slerpQuaternions(this.diveFromQuat, this.diveQuat, eased);
+        if (raw >= 1) this.diveUntil = 0;
+      }
       const speed = Math.hypot(localPlayer.velocity.x, localPlayer.velocity.z);
       this.jumpPadFovKick *= Math.exp(-frame * 4.5);
       this.targetFov = ads && localPlayer.weaponSlot === "primary"
         ? WEAPONS[localPlayer.classId].adsFov
         : this.baseFov + Math.min(speed * 0.28, 6) + this.jumpPadFovKick;
     } else {
-      const time = now * 0.00008;
-      this.camera.position.set(Math.sin(time) * 34, 18.5 + Math.sin(time * 2) * 1.2, Math.cos(time) * 34);
-      this.camera.lookAt(0, 2, 0);
+      // Cinematic menu orbit: gentle curved dolly around the loaded arena
+      // with damped mouse parallax (±~1.5° yaw, slight height shift).
+      const damp = Math.min(1, frame * 5);
+      this.menuParallaxX += (this.menuParallaxTargetX - this.menuParallaxX) * damp;
+      this.menuParallaxY += (this.menuParallaxTargetY - this.menuParallaxY) * damp;
+      const time = now * 0.00008 + this.menuParallaxX * 0.026;
+      const radius = this.mapDef.size * 0.3 + Math.sin(now * 0.00011) * 3;
+      const height = this.mapDef.size * 0.19 + Math.sin(time * 2) * 1.2 - this.menuParallaxY * 2.2;
+      this.camera.position.set(Math.sin(time) * radius, height, Math.cos(time) * radius);
+      this.camera.lookAt(this.menuParallaxX * 3, 2, this.menuParallaxY * 2);
+      this.diveFromPos.copy(this.camera.position);
+      this.diveFromQuat.copy(this.camera.quaternion);
       this.targetFov = this.baseFov;
     }
     this.updateLighting(now);

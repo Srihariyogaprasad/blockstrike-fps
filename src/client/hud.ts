@@ -73,7 +73,7 @@ export class GameHud {
   private readonly nameInput = element("input", "name-input");
   private readonly roomCodeInput = element("input", "room-code-input");
   private readonly roomFeedback = element("p", "room-feedback");
-  private readonly createRoomButton = element("button", "create-room-button", "CREATE PRIVATE ROOM");
+  private readonly createRoomButton = element("button", "create-room-button", "CREATE & COPY LINK");
   private readonly roomBadge = element("button", "room-badge hidden");
   private readonly privateWaitingBanner = element("div", "private-waiting-banner hidden");
   private readonly privateWaitingMessage = element("span", "private-waiting-message");
@@ -81,7 +81,13 @@ export class GameHud {
   private readonly developerCredit = element("span", "developer-credit");
   private readonly damageVignette = element("div", "damage-vignette");
   private readonly damageArc = element("div", "damage-arc");
-  private readonly playButton = element("button", "play-button", "PLAY");
+  private readonly playButton = element("button", "play-button", "CLICK TO PLAY");
+  private readonly serverStatusPill = element("span", "server-status");
+  private readonly publicModePill = element("div", "public-mode-pill", "FFA · 4 BOTS · AUTO-MAP");
+  private readonly pauseInfo = element("p", "pause-info");
+  private readonly pauseCopyButton = element("button", "pause-copy-button", "COPY INVITE LINK");
+  private readonly pauseSfxButton = element("button", "pause-quick-button", "SFX ON");
+  private readonly podiumCountdownBar = element("div", "podium-countdown-bar");
   private readonly timer = element("span", "match-timer", "4:00");
   private readonly leader = element("span", "leader-pill", "NO LEADER");
   private readonly killFeed = element("div", "kill-feed");
@@ -185,6 +191,7 @@ export class GameHud {
   private readonly weaponThumbs = new Map<ClassId, HTMLImageElement>();
   private spotlightImg: HTMLImageElement | null = null;
   private spotlightName: HTMLElement | null = null;
+  private spotlightWeapon: HTMLElement | null = null;
   private spotlightTag: HTMLSpanElement | null = null;
   private readonly spotBars = new Map<string, HTMLDivElement>();
   private readonly skinSwatches = new Map<SkinId, HTMLButtonElement>();
@@ -211,6 +218,7 @@ export class GameHud {
       voteMap: (mapId: MapId) => void;
       weaponPreview?: (classId: ClassId, skinId: SkinId) => string | null;
       micLevel?: () => number;
+      leaveToLobby: () => void;
     },
     initialSettings: PlayerSettings = DEFAULT_SETTINGS,
   ) {
@@ -287,19 +295,42 @@ export class GameHud {
     this.reconnectOverlay.classList.add("hidden");
   }
 
+  setPauseInfo(mapName: string, mode: GameMode): void {
+    const room = this.activeRoomCode ? ` · ROOM ${this.activeRoomCode}` : " · PUBLIC";
+    this.pauseInfo.textContent = `${mapName} · ${MODE_LABELS[mode].toUpperCase()}${room}`;
+    this.pauseCopyButton.classList.toggle("hidden", !this.activeRoomCode);
+  }
+
+  showLobby(): void {
+    this.connectedOnce = false;
+    this.localId = null;
+    this.paused = false;
+    this.pauseOverlay.classList.add("hidden");
+    this.reconnectOverlay.classList.add("hidden");
+    this.podiumOverlay.classList.add("hidden");
+    this.deathOverlay.classList.add("hidden");
+    this.gameHud.classList.add("hidden");
+    this.startOverlay.classList.remove("hidden");
+    this.developerCredit.classList.remove("hidden");
+    this.serverStatusPill.textContent = "LIVE · ARENA READY";
+  }
+
   setConnectionStatus(status: ConnectionStatus): void {
     if (status === "connected") {
       this.statusMessage.textContent = "Connected. Joining match…";
+      this.serverStatusPill.textContent = "LIVE · IN ARENA";
       return;
     }
     if (status === "connecting") {
       this.statusMessage.textContent = "Connecting to arena…";
+      this.serverStatusPill.textContent = "CONNECTING…";
       if (this.connectedOnce) this.reconnectOverlay.classList.remove("hidden");
       return;
     }
     this.statusMessage.textContent = status === "error"
       ? "Connection interrupted. Retrying…"
       : "Connection lost. Retrying automatically…";
+    this.serverStatusPill.textContent = "RECONNECTING…";
     if (this.connectedOnce) this.reconnectOverlay.classList.remove("hidden");
   }
 
@@ -542,7 +573,8 @@ export class GameHud {
 
   private updateSpotlight(): void {
     const weapon = WEAPONS[this.selectedClass];
-    if (this.spotlightName) this.spotlightName.textContent = weapon.weaponName;
+    if (this.spotlightName) this.spotlightName.textContent = weapon.className;
+    if (this.spotlightWeapon) this.spotlightWeapon.textContent = weapon.weaponName;
     if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
     if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
     const stats: Record<string, number> = {
@@ -558,7 +590,9 @@ export class GameHud {
   }
 
   private setLobbyMode(privateMode: boolean): void {
+    this.audio.uiTab();
     this.lobbyPrivate = privateMode;
+    this.publicModePill.classList.toggle("hidden", privateMode);
     if (this.privateSection) this.privateSection.classList.toggle("hidden", !privateMode);
     if (this.publicSegButton) {
       this.publicSegButton.classList.toggle("active", !privateMode);
@@ -694,6 +728,10 @@ export class GameHud {
     if (waitingForPlayers) {
       this.privateWaitingMessage.textContent = `Waiting for players to join · Room: ${this.activeRoomCode}`;
     }
+    if (this.connectedOnce) {
+      const humans = players.filter((p) => !p.bot).length;
+      this.serverStatusPill.textContent = `LIVE · ${humans} IN ARENA`;
+    }
     this.touchControlsActive = this.touchMode && this.connectedOnce && phase === "PLAYING"
       && Boolean(local?.alive) && !this.paused;
     this.touchRoot?.classList.toggle("hidden", !this.touchControlsActive);
@@ -803,7 +841,10 @@ export class GameHud {
       event.stopPropagation();
       this.callbacks.toggleSpeaker();
     });
-    toolbar.append(settingsButton, this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton);
+    this.serverStatusPill.textContent = "LIVE · ARENA READY";
+    const toolbarRight = element("span", "toolbar-right");
+    toolbarRight.append(settingsButton, this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton);
+    toolbar.append(this.serverStatusPill, toolbarRight);
     const hero = element("div", "menu-hero");
     const logoImg = element("img", "brand-emblem");
     logoImg.src = BLOCKSTRIKE_EMBLEM;
@@ -834,7 +875,7 @@ export class GameHud {
     this.publicSegButton.addEventListener("click", () => this.setLobbyMode(false));
     this.privateSegButton.addEventListener("click", () => this.setLobbyMode(true));
     segControl.append(this.publicSegButton, this.privateSegButton);
-    fields.append(segControl);
+    fields.append(segControl, this.publicModePill);
     this.privateSection = element("div", "private-section hidden");
     const roomLabel = element("label", "field-label", "ROOM CODE · OPTIONAL");
     this.roomCodeInput.type = "text";
@@ -926,7 +967,9 @@ export class GameHud {
         statTrack.style.setProperty("--speed", `${Math.round(weapon.speed / 1.12 * 100)}%`);
         statTrack.setAttribute("aria-hidden", "true");
       }
+      card.addEventListener("mouseenter", () => this.audio.uiHover());
       card.addEventListener("click", () => {
+        this.audio.uiSelect();
         this.selectedClass = classId;
         this.updateClassSelection();
         this.updateSpotlight();
@@ -940,10 +983,11 @@ export class GameHud {
     this.spotlightImg.alt = "Selected weapon preview";
     this.spotlightImg.src = weaponFallbackSvg(this.selectedClass);
     this.spotlightImg.draggable = false;
-    this.spotlightName = element("strong", "spotlight-name", WEAPONS[this.selectedClass].weaponName);
+    this.spotlightWeapon = element("span", "spotlight-weapon", WEAPONS[this.selectedClass].weaponName);
+    this.spotlightName = element("strong", "spotlight-name", WEAPONS[this.selectedClass].className);
     this.spotlightTag = element("span", "spotlight-tag", WEAPON_TAGS[this.selectedClass]);
     const spotHead = element("div", "spotlight-head");
-    spotHead.append(this.spotlightName, this.spotlightTag);
+    spotHead.append(this.spotlightName, this.spotlightTag, this.spotlightWeapon);
     const spotBarsHost = element("div", "spotlight-bars");
     for (const [key, label] of [["damage", "DAMAGE"], ["fireRate", "FIRE RATE"], ["mobility", "MOBILITY"], ["capacity", "CAPACITY"]] as const) {
       const row = element("div", "spot-bar-row");
@@ -964,8 +1008,10 @@ export class GameHud {
       swatch.title = SKIN_LABELS[skinId];
       swatch.setAttribute("aria-label", `Weapon skin ${SKIN_LABELS[skinId]}`);
       swatch.style.setProperty("--swatch", swatchColors[skinId]);
+      swatch.addEventListener("mouseenter", () => this.audio.uiHover());
       swatch.addEventListener("click", (event) => {
         event.stopPropagation();
+        this.audio.uiSelect();
         this.updateSettings({ skinId });
         this.refreshWeaponPreviews();
       });
@@ -1014,6 +1060,7 @@ export class GameHud {
       });
     }
     const playArea = element("div", "play-area");
+    this.playButton.prepend(element("span", "play-ready-dot"));
     this.playButton.append(element("span", "play-arrow", "↗"));
     const keys = element("p", "key-legend", this.touchMode
       ? "LEFT STICK MOVE · DRAG FIRE TO AIM · JUMP · MIC TOP-CENTER"
@@ -1143,6 +1190,7 @@ export class GameHud {
       this.voteHost,
       this.podiumScoreboard,
       element("p", "podium-countdown", "NEXT ROUND IN 12"),
+      this.podiumCountdownBar,
     );
   }
 
@@ -1158,9 +1206,19 @@ export class GameHud {
   }
 
   private buildPauseOverlay(): void {
-    const resume = element("button", "reconnect-button", "RESUME");
+    const resume = element("button", "reconnect-button pause-resume-button", "CLICK TO RESUME");
     resume.type = "button";
-    resume.addEventListener("click", this.callbacks.resume);
+    resume.addEventListener("click", () => {
+      this.audio.uiLaunch();
+      this.callbacks.resume();
+    });
+    const pauseInfoRow = element("div", "pause-info-row");
+    this.pauseCopyButton.type = "button";
+    this.pauseCopyButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (this.activeRoomCode) void this.copyInvite(this.activeRoomCode);
+    });
+    pauseInfoRow.append(this.pauseInfo, this.pauseCopyButton);
     const voiceRow = element("div", "pause-voice-row");
     this.pauseMicButton.type = "button";
     this.pauseMicButton.setAttribute("aria-label", "Toggle microphone");
@@ -1176,12 +1234,36 @@ export class GameHud {
       event.stopPropagation();
       this.callbacks.toggleSpeaker();
     });
-    voiceRow.append(this.pauseMicButton, this.pauseSpeakerButton);
+    this.pauseSfxButton.type = "button";
+    this.pauseSfxButton.setAttribute("aria-label", "Toggle game sound effects");
+    this.pauseSfxButton.addEventListener("mousedown", (event) => event.stopPropagation());
+    this.pauseSfxButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.toggleMute();
+    });
+    const switchClass = element("button", "pause-quick-button", "SWITCH CLASS");
+    switchClass.type = "button";
+    switchClass.addEventListener("mousedown", (event) => event.stopPropagation());
+    switchClass.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const next = (CLASS_ORDER.indexOf(this.selectedClass) + 1) % CLASS_ORDER.length;
+      this.callbacks.classSelect(next);
+    });
+    const leave = element("button", "pause-quick-button pause-leave-button", "LEAVE TO LOBBY");
+    leave.type = "button";
+    leave.addEventListener("mousedown", (event) => event.stopPropagation());
+    leave.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.callbacks.leaveToLobby();
+    });
+    voiceRow.append(this.pauseMicButton, this.pauseSpeakerButton, this.pauseSfxButton, switchClass, leave);
     this.pauseSettingsButton.type = "button";
+    this.pauseSettingsButton.classList.add("pause-quick-button");
     this.pauseSettingsButton.addEventListener("click", () => this.openSettings());
     this.pauseOverlay.append(
-      element("span", "eyebrow", "PAUSED"),
-      element("h2", "reconnect-title", "BACK IN THE ARENA?"),
+      element("span", "eyebrow", "TACTICAL PAUSE"),
+      element("h2", "reconnect-title pause-title", "PAUSED"),
+      pauseInfoRow,
       resume,
       voiceRow,
       this.pauseSettingsButton,
@@ -1207,6 +1289,7 @@ export class GameHud {
       const tab = element("button", `settings-tab${index === 0 ? " active" : ""}`, label);
       tab.type = "button";
       tab.addEventListener("click", () => {
+        this.audio.uiTab();
         tabButtons.forEach((b, i) => b.classList.toggle("active", i === index));
         tabSections.forEach((section, i) => section.classList.toggle("hidden", i !== index));
       });
@@ -1474,6 +1557,8 @@ export class GameHud {
       aimAssistToggle.setAttribute("aria-pressed", String(this.settings.mobileAimAssist));
     }
     this.startMuteButton.textContent = this.settings.muted ? "♫̸" : "♫";
+    this.pauseSfxButton.textContent = this.settings.muted ? "SFX OFF" : "SFX ON";
+    this.pauseSfxButton.classList.toggle("muted", this.settings.muted);
     this.muteButton.textContent = mutedLabel;
     if (this.touchMuteButton) this.touchMuteButton.textContent = mutedLabel;
     this.startTimeButton.textContent = `☼ ${this.settings.timeOfDay.toUpperCase()}`;
@@ -1542,12 +1627,17 @@ export class GameHud {
       this.voteHost.replaceChildren();
       this.voteHost.append(element("span", "vote-title", "VOTE NEXT MAP"));
       const voteRow = element("div", "vote-row");
+      const maxVotes = Math.max(1, ...this.podiumMaps.map((id) => this.mapVotes[id] ?? 0));
       for (const mapId of this.podiumMaps) {
         const count = this.mapVotes[mapId] ?? 0;
         const button = element("button", "vote-card", `${MAPS[mapId].name} · Vote: ${count}`);
         button.type = "button";
+        const bar = element("span", "vote-bar-fill");
+        bar.style.width = `${(count / maxVotes) * 100}%`;
+        button.append(bar);
         button.addEventListener("click", (event) => {
           event.stopPropagation();
+          this.audio.uiSelect();
           this.callbacks.voteMap(mapId);
         });
         voteRow.append(button);
@@ -1566,6 +1656,7 @@ export class GameHud {
     }
     const countdown = this.podiumOverlay.querySelector(".podium-countdown");
     if (countdown) countdown.textContent = `NEXT ROUND IN ${Math.ceil(timeLeft / 1_000)}`;
+    this.podiumCountdownBar.style.width = `${Math.max(0, Math.min(100, (timeLeft / 12_000) * 100))}%`;
   }
 
   private updateClassSelection(): void {
@@ -1670,9 +1761,15 @@ export class GameHud {
     const code = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join("");
     this.roomCodeInput.value = code;
     this.roomFeedback.classList.remove("room-feedback-error");
-    this.roomFeedback.textContent = `Private room ${code} is ready. Press PLAY to join.`;
+    this.roomFeedback.textContent = `Private room ${code} is ready. Press CLICK TO PLAY to join.`;
     this.setRoomUrl(code);
     void this.copyInvite(code);
+    this.createRoomButton.textContent = "COPIED ✓";
+    this.createRoomButton.classList.add("copied");
+    window.setTimeout(() => {
+      this.createRoomButton.textContent = "CREATE & COPY LINK";
+      this.createRoomButton.classList.remove("copied");
+    }, 1_800);
   }
 
   private setActiveRoom(roomCode: string | null): void {

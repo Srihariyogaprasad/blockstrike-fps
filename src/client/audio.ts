@@ -38,6 +38,40 @@ export class GameAudio {
     return this.muted;
   }
 
+  private lastHoverAt = 0;
+
+  /** Soft high-tech hover tick (throttled, only after a user gesture unlock). */
+  uiHover(): void {
+    if (!this.context || this.muted) return;
+    const now = performance.now();
+    if (now - this.lastHoverAt < 70) return;
+    this.lastHoverAt = now;
+    this.tone(2_400, 0.025, "sine", 0.018, 2_100);
+  }
+
+  /** Crisp mechanical latch for weapon/skin/tab selection. */
+  uiSelect(): void {
+    if (!this.context || this.muted) return;
+    this.noise(0.03, 0.07, 0, 3_800);
+    this.tone(320, 0.05, "square", 0.045, 180);
+    this.tone(980, 0.04, "sine", 0.03, 760, 0.012);
+  }
+
+  /** Subtle glass whoosh for tab / segment switches. */
+  uiTab(): void {
+    if (!this.context || this.muted) return;
+    this.noise(0.09, 0.05, 0, 1_400);
+    this.tone(520, 0.08, "sine", 0.025, 880);
+  }
+
+  /** Punchy launch thump + rising sweep for PLAY / CLICK TO RESUME. */
+  uiLaunch(): void {
+    this.ensureContext();
+    this.tone(82, 0.32, "sine", 0.3, 40);
+    this.noise(0.14, 0.12, 0, 900);
+    this.tone(180, 0.3, "triangle", 0.1, 720);
+  }
+
   shot(classId: ClassId, distance = 0, remote = false, pan = 0): void {
     this.ensureContext();
     const attenuation = remote ? Math.max(0.035, 1 - distance / 58) ** 1.65 : 1;
