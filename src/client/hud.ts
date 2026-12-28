@@ -192,6 +192,7 @@ export class GameHud {
   private spotlightImg: HTMLImageElement | null = null;
   private spotlightName: HTMLElement | null = null;
   private spotlightWeapon: HTMLElement | null = null;
+  private spotIndex: HTMLElement | null = null;
   private spotlightTag: HTMLSpanElement | null = null;
   private readonly spotBars = new Map<string, HTMLDivElement>();
   private readonly skinSwatches = new Map<SkinId, HTMLButtonElement>();
@@ -312,13 +313,13 @@ export class GameHud {
     this.gameHud.classList.add("hidden");
     this.startOverlay.classList.remove("hidden");
     this.developerCredit.classList.remove("hidden");
-    this.serverStatusPill.textContent = "LIVE · ARENA READY";
+    this.serverStatusPill.textContent = "ONLINE · ARENA READY";
   }
 
   setConnectionStatus(status: ConnectionStatus): void {
     if (status === "connected") {
       this.statusMessage.textContent = "Connected. Joining match…";
-      this.serverStatusPill.textContent = "LIVE · IN ARENA";
+      this.serverStatusPill.textContent = "ONLINE · IN ARENA";
       return;
     }
     if (status === "connecting") {
@@ -575,6 +576,9 @@ export class GameHud {
     const weapon = WEAPONS[this.selectedClass];
     if (this.spotlightName) this.spotlightName.textContent = weapon.className;
     if (this.spotlightWeapon) this.spotlightWeapon.textContent = weapon.weaponName;
+    if (this.spotIndex) {
+      this.spotIndex.textContent = String(CLASS_ORDER.indexOf(this.selectedClass) + 1).padStart(2, "0");
+    }
     if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
     if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
     const stats: Record<string, number> = {
@@ -730,7 +734,7 @@ export class GameHud {
     }
     if (this.connectedOnce) {
       const humans = players.filter((p) => !p.bot).length;
-      this.serverStatusPill.textContent = `LIVE · ${humans} IN ARENA`;
+      this.serverStatusPill.textContent = `ONLINE · ${humans} IN ARENA`;
     }
     this.touchControlsActive = this.touchMode && this.connectedOnce && phase === "PLAYING"
       && Boolean(local?.alive) && !this.paused;
@@ -776,7 +780,7 @@ export class GameHud {
     this.deathOverlay.classList.toggle("hidden", local.alive);
     if (!local.alive) {
       this.deathKiller.textContent = local.lastKiller
-        ? `Taken out by ${local.lastKiller} · ${local.lastWeapon}`
+        ? `ELIMINATED BY ${local.lastKiller} · ${local.lastWeapon}`
         : "Out of bounds";
       const remaining = Math.max(0, local.deadUntil - Date.now());
       this.deathProgress.style.width = `${(1 - remaining / 3_000) * 100}%`;
@@ -816,8 +820,19 @@ export class GameHud {
   }
 
   private buildStartOverlay(): void {
-    const shell = element("div", "start-card");
-    const toolbar = element("nav", "menu-toolbar");
+    const shell = element("div", "start-card editorial-shell");
+
+    // Zone 1: top architectural strip.
+    const topStrip = element("header", "top-strip");
+    const brandBlock = element("div", "strip-brand");
+    const emblemImg = element("img", "strip-emblem");
+    emblemImg.src = BLOCKSTRIKE_EMBLEM;
+    emblemImg.alt = "BLOCKSTRIKE emblem";
+    emblemImg.draggable = false;
+    const creditLabel = element("span", "strip-credit", "Created by Srihari Yogaprasad");
+    brandBlock.append(emblemImg, element("strong", "strip-wordmark", "BLOCKSTRIKE"), creditLabel);
+    this.serverStatusPill.textContent = "ONLINE · ARENA READY";
+    const toolbarRight = element("span", "toolbar-right");
     const settingsButton = this.makeIconButton("⚙", "Open settings", () => this.openSettings());
     this.startTimeButton.type = "button";
     this.startTimeButton.setAttribute("aria-label", "Change time of day");
@@ -841,48 +856,149 @@ export class GameHud {
       event.stopPropagation();
       this.callbacks.toggleSpeaker();
     });
-    this.serverStatusPill.textContent = "LIVE · ARENA READY";
-    const toolbarRight = element("span", "toolbar-right");
-    toolbarRight.append(settingsButton, this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton);
-    toolbar.append(this.serverStatusPill, toolbarRight);
-    const hero = element("div", "menu-hero");
-    const logoImg = element("img", "brand-emblem");
-    logoImg.src = BLOCKSTRIKE_EMBLEM;
-    logoImg.alt = "BLOCKSTRIKE emblem";
-    logoImg.draggable = false;
-    hero.append(
-      logoImg,
-      element("span", "eyebrow", "TACTICAL ARENA"),
-      element("h1", "game-title", "BLOCKSTRIKE"),
-      element("span", "title-accent"),
-      element("p", "game-subtitle", "MOVE FAST. HOLD MID. OWN THE ROUND."),
+    toolbarRight.append(this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton, settingsButton);
+    topStrip.append(brandBlock, this.serverStatusPill, toolbarRight);
+
+    // Zone 2: vertical weapon index rail.
+    const rail = element("aside", "weapon-rail");
+    rail.append(element("span", "rail-title", "ARSENAL / 07"));
+    const railList = element("div", "rail-list");
+    for (const classId of CLASS_ORDER) {
+      const weapon = WEAPONS[classId];
+      const row = element("button", "class-card rail-row");
+      row.type = "button";
+      row.dataset.classId = classId;
+      const thumb = element("img", "weapon-thumb rail-thumb");
+      thumb.alt = weapon.weaponName;
+      thumb.src = weaponFallbackSvg(classId);
+      thumb.draggable = false;
+      this.weaponThumbs.set(classId, thumb);
+      const meta = element("span", "rail-meta");
+      meta.append(
+        element("strong", "rail-name", weapon.className),
+        element("span", "rail-tag", WEAPON_TAGS[classId]),
+      );
+      row.append(
+        element("span", "rail-index", String(CLASS_ORDER.indexOf(classId) + 1).padStart(2, "0")),
+        thumb,
+        meta,
+      );
+      row.addEventListener("mouseenter", () => this.audio.uiHover());
+      row.addEventListener("click", () => {
+        this.audio.uiSelect();
+        this.selectedClass = classId;
+        this.updateClassSelection();
+        this.updateSpotlight();
+      });
+      this.classCards.set(classId, row);
+      railList.append(row);
+    }
+    rail.append(railList);
+    this.updateClassSelection();
+
+    // Zone 3: open center stage with wordmark + frameless showcase.
+    const stage = element("main", "editorial-stage");
+    this.spotIndex = element("span", "spot-index", "01");
+    const wordmark = element("h1", "game-title editorial-wordmark");
+    wordmark.append(document.createTextNode("BLOCKSTRIKE"), element("span", "wordmark-slash", "/"));
+    const subtitle = element("p", "game-subtitle editorial-subtitle", "TACTICAL ARENA FPS");
+    const heroBlock = element("div", "stage-hero");
+    heroBlock.append(wordmark, subtitle);
+    if (!this.touchMode) {
+      heroBlock.append(element("p", "key-legend editorial-keys",
+        "WASD MOVE · SPACE JUMP · SHIFT/C SLIDE · G FRAG · V MIC · I INSPECT · Q/F BLADE · RMB AIM · R RELOAD · TAB SCORES"));
+    }
+    const showcase = element("section", "showcase");
+    this.spotlightImg = element("img", "spotlight-img showcase-img");
+    this.spotlightImg.alt = "Selected weapon preview";
+    this.spotlightImg.src = weaponFallbackSvg(this.selectedClass);
+    this.spotlightImg.draggable = false;
+    this.spotlightWeapon = element("span", "spotlight-weapon", WEAPONS[this.selectedClass].weaponName);
+    this.spotlightName = element("strong", "spotlight-name", WEAPONS[this.selectedClass].className);
+    this.spotlightTag = element("span", "spotlight-tag", WEAPON_TAGS[this.selectedClass]);
+    const spotHead = element("div", "spotlight-head showcase-head");
+    spotHead.append(this.spotlightName, this.spotlightTag, this.spotlightWeapon);
+    const spotBarsHost = element("div", "spotlight-bars");
+    for (const [key, label] of [["damage", "DMG"], ["fireRate", "RPM"], ["mobility", "MOB"], ["capacity", "MAG"]] as const) {
+      const row = element("div", "spot-bar-row");
+      const fill = element("div", "spot-bar-fill");
+      this.spotBars.set(key, fill);
+      const track = element("div", "spot-bar-track");
+      track.append(fill);
+      row.append(element("span", "spot-bar-label", label), track);
+      spotBarsHost.append(row);
+    }
+    const swatchHost = element("div", "skin-swatches showcase-swatches");
+    const swatchColors: Record<SkinId, string> = {
+      slate: "#7d8b99", volt: "#22d3ee", copper: "#c07f2e", crimson: "#b91c2e", glacier: "#dfe9f2",
+    };
+    SKIN_IDS.forEach((skinId, i) => {
+      const swatch = element("button", "skin-swatch", String(i + 1).padStart(2, "0"));
+      swatch.type = "button";
+      swatch.title = SKIN_LABELS[skinId];
+      swatch.setAttribute("aria-label", `Weapon skin ${SKIN_LABELS[skinId]}`);
+      swatch.style.setProperty("--swatch", swatchColors[skinId]);
+      swatch.addEventListener("mouseenter", () => this.audio.uiHover());
+      swatch.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.audio.uiSelect();
+        this.updateSettings({ skinId });
+        this.refreshWeaponPreviews();
+      });
+      this.skinSwatches.set(skinId, swatch);
+      swatchHost.append(swatch);
+    });
+    showcase.append(
+      this.spotIndex,
+      element("span", "showcase-eyebrow", "FEATURED // LIVE RENDER"),
+      this.spotlightImg,
+      spotHead,
+      spotBarsHost,
+      swatchHost,
     );
-    const nameLabel = element("label", "field-label", "CALLSIGN");
+    stage.append(heroBlock, showcase);
+    stage.addEventListener("pointermove", (event) => {
+      if (window.matchMedia("(hover: none)").matches) return;
+      const rect = showcase.getBoundingClientRect();
+      const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1));
+      showcase.style.transform = `translateY(-50%) perspective(900px) rotateY(${nx * 5}deg) rotateX(${-ny * 4}deg)`;
+    });
+    stage.addEventListener("pointerleave", () => {
+      showcase.style.transform = "";
+    });
+
+    const bodyRow = element("div", "editorial-body");
+    bodyRow.append(rail, stage);
+
+    // Zone 4: bottom command dock.
+    const dock = element("footer", "command-dock");
+    const callsignSlot = element("div", "dock-slot dock-callsign");
+    const nameLabel = element("label", "field-label dock-label", "CALLSIGN");
     this.nameInput.type = "text";
     this.nameInput.maxLength = 16;
     this.nameInput.autocomplete = "off";
     this.nameInput.placeholder = "Guest_0000";
     this.nameInput.value = `Guest_${Math.floor(1_000 + Math.random() * 9_000)}`;
     nameLabel.append(this.nameInput);
-    const fields = element("div", "menu-fields");
-    fields.append(nameLabel);
-    // Segmented Public / Private deploy toggle.
-    const segControl = element("div", "mode-segment");
-    this.publicSegButton = element("button", "mode-seg active", "PUBLIC MATCH");
-    this.privateSegButton = element("button", "mode-seg", "PRIVATE ROOM");
+    callsignSlot.append(nameLabel);
+    const dockMid = element("div", "dock-slot dock-mid");
+    const segControl = element("div", "mode-segment dock-segment");
+    this.publicSegButton = element("button", "mode-seg active", "PUBLIC");
+    this.privateSegButton = element("button", "mode-seg", "PRIVATE");
     this.publicSegButton.type = "button";
     this.privateSegButton.type = "button";
     this.publicSegButton.addEventListener("click", () => this.setLobbyMode(false));
     this.privateSegButton.addEventListener("click", () => this.setLobbyMode(true));
     segControl.append(this.publicSegButton, this.privateSegButton);
-    fields.append(segControl, this.publicModePill);
-    this.privateSection = element("div", "private-section hidden");
-    const roomLabel = element("label", "field-label", "ROOM CODE · OPTIONAL");
+    dockMid.append(segControl, this.publicModePill);
+    this.privateSection = element("div", "private-section dock-tray hidden");
+    const roomLabel = element("label", "field-label dock-label", "ROOM CODE");
     this.roomCodeInput.type = "text";
     this.roomCodeInput.maxLength = 6;
     this.roomCodeInput.autocomplete = "off";
     this.roomCodeInput.spellcheck = false;
-    this.roomCodeInput.placeholder = "ENTER 4–6 LETTERS OR NUMBERS";
+    this.roomCodeInput.placeholder = "4–6 LETTERS OR NUMBERS";
     this.roomCodeInput.setAttribute("aria-label", "Private room code");
     this.roomCodeInput.addEventListener("input", () => {
       const raw = this.roomCodeInput.value;
@@ -897,7 +1013,7 @@ export class GameHud {
         : sanitized ? "Room code ready." : "Leave blank for public matchmaking.";
     });
     roomLabel.append(this.roomCodeInput);
-    const roomControls = element("div", "room-controls");
+    const roomControls = element("div", "room-controls dock-tray-controls");
     this.createRoomButton.type = "button";
     this.createRoomButton.addEventListener("click", () => this.createPrivateRoom());
     roomControls.append(this.createRoomButton);
@@ -916,11 +1032,8 @@ export class GameHud {
       this.roomFeedback.textContent = "Leave blank for public matchmaking.";
     }
     roomControls.append(this.roomFeedback);
-    this.privateSection.append(roomLabel, roomControls);
-    fields.append(this.privateSection);
-    // Private-room map + mode selector (used when a room code is present).
-    const roomPrefs = element("div", "room-prefs");
-    const mapLabel = element("label", "field-label", "PRIVATE MAP");
+    const roomPrefs = element("div", "room-prefs dock-tray-prefs");
+    const mapLabel = element("label", "field-label dock-label", "MAP");
     this.roomMapSelect = element("select", "setting-select room-pref-select");
     for (const mapId of MAP_IDS) {
       const option = element("option", "", MAPS[mapId].name);
@@ -929,7 +1042,7 @@ export class GameHud {
     }
     this.roomMapSelect.value = "ironworks";
     mapLabel.append(this.roomMapSelect);
-    const modePickLabel = element("label", "field-label", "PRIVATE MODE");
+    const modePickLabel = element("label", "field-label dock-label", "MODE");
     this.roomModeSelect = element("select", "setting-select room-pref-select");
     for (const mode of GAME_MODES) {
       const option = element("option", "", MODE_LABELS[mode]);
@@ -939,103 +1052,15 @@ export class GameHud {
     this.roomModeSelect.value = "FFA";
     modePickLabel.append(this.roomModeSelect);
     roomPrefs.append(mapLabel, modePickLabel);
-    this.privateSection.append(roomPrefs);
-    const cards = element("div", "class-cards");
-    for (const classId of CLASS_ORDER) {
-      const weapon = WEAPONS[classId];
-      const card = element("button", "class-card");
-      card.type = "button";
-      card.dataset.classId = classId;
-      const thumb = element("img", "weapon-thumb");
-      thumb.alt = weapon.weaponName;
-      thumb.src = weaponFallbackSvg(classId);
-      thumb.draggable = false;
-      this.weaponThumbs.set(classId, thumb);
-      card.append(
-        thumb,
-        element("span", "class-index", String(CLASS_ORDER.indexOf(classId) + 1).padStart(2, "0")),
-        element("strong", "class-name", weapon.className),
-        element("span", "weapon-tag", WEAPON_TAGS[classId]),
-        element("span", "class-weapon", weapon.weaponName),
-        element("span", "class-stats", `${weapon.maxHealth} HP · ${weapon.speed.toFixed(2)}× SPEED`),
-        element("span", "stat-track", ""),
-      );
-      const statTrack = card.lastElementChild;
-      if (statTrack instanceof HTMLElement) {
-        statTrack.append(element("i", "microbar health-microbar"), element("i", "microbar speed-microbar"));
-        statTrack.style.setProperty("--hp", `${weapon.maxHealth}%`);
-        statTrack.style.setProperty("--speed", `${Math.round(weapon.speed / 1.12 * 100)}%`);
-        statTrack.setAttribute("aria-hidden", "true");
-      }
-      card.addEventListener("mouseenter", () => this.audio.uiHover());
-      card.addEventListener("click", () => {
-        this.audio.uiSelect();
-        this.selectedClass = classId;
-        this.updateClassSelection();
-        this.updateSpotlight();
-      });
-      this.classCards.set(classId, card);
-      cards.append(card);
-    }
-    // Featured weapon spotlight (right column on desktop).
-    const spotlight = element("aside", "gun-spotlight");
-    this.spotlightImg = element("img", "spotlight-img");
-    this.spotlightImg.alt = "Selected weapon preview";
-    this.spotlightImg.src = weaponFallbackSvg(this.selectedClass);
-    this.spotlightImg.draggable = false;
-    this.spotlightWeapon = element("span", "spotlight-weapon", WEAPONS[this.selectedClass].weaponName);
-    this.spotlightName = element("strong", "spotlight-name", WEAPONS[this.selectedClass].className);
-    this.spotlightTag = element("span", "spotlight-tag", WEAPON_TAGS[this.selectedClass]);
-    const spotHead = element("div", "spotlight-head");
-    spotHead.append(this.spotlightName, this.spotlightTag, this.spotlightWeapon);
-    const spotBarsHost = element("div", "spotlight-bars");
-    for (const [key, label] of [["damage", "DAMAGE"], ["fireRate", "FIRE RATE"], ["mobility", "MOBILITY"], ["capacity", "CAPACITY"]] as const) {
-      const row = element("div", "spot-bar-row");
-      const fill = element("div", "spot-bar-fill");
-      this.spotBars.set(key, fill);
-      const track = element("div", "spot-bar-track");
-      track.append(fill);
-      row.append(element("span", "spot-bar-label", label), track);
-      spotBarsHost.append(row);
-    }
-    const swatchHost = element("div", "skin-swatches");
-    const swatchColors: Record<SkinId, string> = {
-      slate: "#7d8b99", volt: "#22d3ee", copper: "#c07f2e", crimson: "#b91c2e", glacier: "#dfe9f2",
-    };
-    for (const skinId of SKIN_IDS) {
-      const swatch = element("button", "skin-swatch", "");
-      swatch.type = "button";
-      swatch.title = SKIN_LABELS[skinId];
-      swatch.setAttribute("aria-label", `Weapon skin ${SKIN_LABELS[skinId]}`);
-      swatch.style.setProperty("--swatch", swatchColors[skinId]);
-      swatch.addEventListener("mouseenter", () => this.audio.uiHover());
-      swatch.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.audio.uiSelect();
-        this.updateSettings({ skinId });
-        this.refreshWeaponPreviews();
-      });
-      this.skinSwatches.set(skinId, swatch);
-      swatchHost.append(swatch);
-    }
-    spotlight.append(
-      element("span", "eyebrow", "FEATURED"),
-      this.spotlightImg,
-      spotHead,
-      spotBarsHost,
-      element("span", "spot-label", "SKIN"),
-      swatchHost,
-    );
-    this.updateClassSelection();
-    const bottom = element("div", "menu-bottom");
-    const classSection = element("div", "class-section");
-    classSection.append(element("span", "field-label", "ARSENAL"), cards);
+    this.privateSection.append(roomLabel, roomControls, roomPrefs);
+    dockMid.append(this.privateSection);
+    const playSlot = element("div", "dock-slot dock-play");
     this.playButton.type = "button";
     const startPlay = (): void => {
       const name = this.nameInput.value.replace(/[^a-zA-Z0-9 _-]/g, "").trim().slice(0, 16);
       const rawRoomCode = this.lobbyPrivate ? this.roomCodeInput.value : "";
       if (this.lobbyPrivate && !rawRoomCode) {
-        this.roomFeedback.textContent = "Enter a room code or tap CREATE & COPY INVITE LINK.";
+        this.roomFeedback.textContent = "Enter a room code or tap CREATE & COPY LINK.";
         this.roomFeedback.classList.add("room-feedback-error");
         return;
       }
@@ -1059,19 +1084,12 @@ export class GameHud {
         }
       });
     }
-    const playArea = element("div", "play-area");
     this.playButton.prepend(element("span", "play-ready-dot"));
-    this.playButton.append(element("span", "play-arrow", "↗"));
-    const keys = element("p", "key-legend", this.touchMode
-      ? "LEFT STICK MOVE · DRAG FIRE TO AIM · JUMP · MIC TOP-CENTER"
-      : "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · G FRAG · V MIC · I INSPECT · Q/F BLADE · RMB AIM · R RELOAD · TAB SCORES");
-    playArea.append(this.playButton, keys);
-    const leftCol = element("div", "lobby-left");
-    leftCol.append(hero, fields, playArea);
-    const lobbyMain = element("div", "lobby-main");
-    lobbyMain.append(leftCol, spotlight);
-    bottom.append(classSection);
-    shell.append(toolbar, lobbyMain, bottom);
+    this.playButton.append(element("span", "play-arrow", "→"));
+    playSlot.append(this.playButton);
+    dock.append(callsignSlot, dockMid, playSlot);
+
+    shell.append(topStrip, bodyRow, dock);
     this.startOverlay.append(shell);
     this.buildSettingsOverlay();
     this.refreshSettingLabels();
@@ -1183,7 +1201,7 @@ export class GameHud {
     table.append(head, this.podiumBody);
     this.podiumScoreboard.append(table);
     this.podiumOverlay.append(
-      element("span", "eyebrow", "ROUND COMPLETE"),
+      element("span", "eyebrow", "MATCH COMPLETE"),
       element("h2", "podium-title", "TOP OPERATORS"),
       this.podiumMeta,
       this.podiumList,
@@ -1450,7 +1468,7 @@ export class GameHud {
       () => this.settings.crosshairDynamic, () => this.updateSettings({ crosshairDynamic: !this.settings.crosshairDynamic }));
 
     const actions = element("div", "settings-actions");
-    const reset = element("button", "settings-reset", "RESET TO DEFAULT");
+    const reset = element("button", "settings-reset", "RESET DEFAULTS");
     reset.type = "button";
     let resetArmed = false;
     let resetTimer = 0;
@@ -1460,13 +1478,13 @@ export class GameHud {
         reset.textContent = "CONFIRM RESET?";
         resetTimer = window.setTimeout(() => {
           resetArmed = false;
-          reset.textContent = "RESET TO DEFAULT";
+          reset.textContent = "RESET DEFAULTS";
         }, 3_000);
         return;
       }
       window.clearTimeout(resetTimer);
       resetArmed = false;
-      reset.textContent = "RESET TO DEFAULT";
+      reset.textContent = "RESET DEFAULTS";
       this.settings = { ...DEFAULT_SETTINGS };
       this.audio.setMuted(this.settings.muted);
       this.audio.setMasterVolume(this.settings.masterVolume / 100);
