@@ -9,7 +9,7 @@ import { InputController, isTouchDevice } from "./input";
 import { NetworkClient } from "./network";
 import { GameRenderer } from "./renderer";
 import { loadSettings, saveSettings } from "./settings";
-import { VoiceChatManager } from "./voice";
+import { VoiceManager } from "./voice";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("The application root element is missing.");
@@ -88,24 +88,12 @@ const network = new NetworkClient(handleServerMessage, (status) => {
   }
 }, (message) => hud.showServerError(message));
 
-const voice = new VoiceChatManager(
-  (signal) => network.sendRtcSignal(signal),
+const voice = new VoiceManager(
   (pcm) => network.sendVoiceData(pcm),
+  (micOn, speaking) => network.sendVoiceState(micOn, speaking),
   (toast) => hud.showToast(toast),
   () => syncVoiceHud(),
 );
-
-function buildVoiceStatus(): string {
-  const stats = voice.getPeerStats();
-  if (stats.total === 0) return "";
-  const humans = stats.total + 1;
-  const connectedHumans = stats.connected + 1;
-  const diag = voice.getState().diagnostics;
-  const count = stats.connected === stats.total
-    ? `Voice: ${humans} connected`
-    : `Voice: ${connectedHumans}/${humans} connected`;
-  return diag ? `${count} (${diag})` : count;
-}
 
 function syncVoiceHud(): void {
   const speakingIds = new Set<string>();
@@ -116,11 +104,11 @@ function syncVoiceHud(): void {
   // single snapshot so labels can never disagree with the audio paths.
   const state = voice.getState();
   hud.setVoiceState(
-    state.micEnabled,
-    state.speakerMuted,
+    state.micOn,
+    state.voiceMuted,
     speakingIds,
-    buildVoiceStatus(),
-    state.needsUnlock,
+    state.status,
+    voice.needsAudioUnlock,
   );
   renderer.setSpeakingIds(speakingIds);
 }
@@ -281,14 +269,8 @@ function handleServerMessage(message: ServerMessage): void {
         - (message.position.z - local.position.z) * Math.sin(local.yaw)) / distance
       : 0;
     audio.explosion(distance, pan);
-  } else if (message.type === "rtc-offer") {
-    void voice.handleOffer(message.fromId, message.sdp);
-  } else if (message.type === "rtc-answer") {
-    void voice.handleAnswer(message.fromId, message.sdp);
-  } else if (message.type === "rtc-ice") {
-    void voice.handleIce(message.fromId, message.candidate);
-  } else if (message.type === "rtc-state") {
-    voice.handleRemoteState(message.fromId, message.speaking, message.muted, message.deafened);
+  } else if (message.type === "voice-state") {
+    voice.handleVoiceState(message.fromId, message.micOn, message.speaking);
     syncVoiceHud();
   } else if (message.type === "voice-data") {
     voice.handleVoiceData(message.fromId, message.pcm);

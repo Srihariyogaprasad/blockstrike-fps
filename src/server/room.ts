@@ -8,7 +8,7 @@ import {
   GRENADE_BLAST_RADIUS, GRENADE_COOLDOWN_MS, GRENADE_FUSE_MS, GRENADE_GRAVITY, GRENADE_KILL_SCORE,
   GRENADE_MAX_CARRIED, GRENADE_MAX_DAMAGE, GRENADE_MIN_DAMAGE, GRENADE_RADIUS, GRENADE_RECHARGE_MS,
   GRENADE_RESTITUTION, GRENADE_START_COUNT, GRENADE_THROW_SPEED, GRENADE_THROW_UP,
-  MAX_PLAYERS, SNAPSHOT_INTERVAL_MS, STAND_EYE_Y,
+  MAX_PLAYERS, MAX_VOICE_PCM_BASE64, SNAPSHOT_INTERVAL_MS, STAND_EYE_Y,
   type ClassId, type ClientMessage, type HistoryFrame, type InputPacket, type KillEvent,
   type MatchPhase, type PhysicsState, type PlayerState, type PublicGrenade, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot,
   wrapYaw,
@@ -88,7 +88,7 @@ function publicPlayer(player: PlayerState, now: number): PublicPlayer {
     lastWeapon: player.lastWeapon,
     ping: player.rttMs,
     bot: player.bot,
-    speaking: player.speaking && !player.voiceMuted,
+    speaking: player.speaking && player.micOn,
   };
 }
 
@@ -110,7 +110,7 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
     botStrafeDirection: 1, botStrafeUntil: 0, botNextJumpAt: 0, botFireAt: 0,
     botBurstLeft: 0, botCoverUntil: 0, botPeekPauseUntil: 0,
     botNextGrenadeAt: 0, botTargetSeenSince: 0,
-    speaking: false, voiceMuted: true, voiceDeafened: false,
+    speaking: false, micOn: false,
     lastKiller: "", lastWeapon: "", ads: false,
   };
 }
@@ -205,23 +205,12 @@ export class GameRoom {
       case "grenade":
         this.throwGrenade(player, message.yaw, message.pitch, now);
         break;
-      case "rtc-offer":
-        this.relayRtc(player, message.targetId, { type: "rtc-offer", fromId: player.id, sdp: message.sdp });
-        break;
-      case "rtc-answer":
-        this.relayRtc(player, message.targetId, { type: "rtc-answer", fromId: player.id, sdp: message.sdp });
-        break;
-      case "rtc-ice":
-        this.relayRtc(player, message.targetId, { type: "rtc-ice", fromId: player.id, candidate: message.candidate });
-        break;
-      case "rtc-state": {
-        player.speaking = message.speaking && !message.muted;
-        player.voiceMuted = message.muted;
-        player.voiceDeafened = message.deafened === true;
+      case "voice-state": {
+        player.micOn = message.micOn;
+        player.speaking = message.micOn && message.speaking;
         const senderSocket = this.clients.get(player.id)?.socket;
         this.broadcast({
-          type: "rtc-state", fromId: player.id, speaking: player.speaking,
-          muted: player.voiceMuted, deafened: player.voiceDeafened,
+          type: "voice-state", fromId: player.id, micOn: player.micOn, speaking: player.speaking,
         }, senderSocket);
         break;
       }
@@ -1329,27 +1318,19 @@ export class GameRoom {
     if (announce) this.broadcast({ type: "matchStart", timeLeft: MATCH_MS });
   }
 
-  private relayRtc(sender: PlayerState, targetId: string, message: ServerMessage): void {
-    try {
-      const target = this.clients.get(targetId);
-      if (!target || target.player.id === sender.id) return;
-      if (target.socket.readyState !== WebSocket.OPEN) return;
-      this.send(target.socket, message);
-    } catch {
-      // Never crash the room if a target disconnects mid-handshake.
-    }
-  }
-
   private relayVoiceData(sender: PlayerState, pcm: string): void {
-    // Symmetric both directions: same checks regardless of which device type
-    // (phone/laptop) is sending. Never relay bots or a muted mic (leak guard).
-    if (sender.bot || sender.voiceMuted) return;
-    if (!pcm || pcm.length === 0 || pcm.length > 12 * 1024) return;
-    for (const { socket, player } of this.clients.values()) {
-      if (player.id === sender.id || player.bot) continue;
-      if (player.voiceDeafened) continue;
-      if (socket.readyState !== WebSocket.OPEN) continue;
-      this.send(socket, { type: "voice-data", fromId: sender.id, pcm });
+    // One symmetric path for every device: relay only other humans in this
+    // exact room. Never relay bots, a muted mic (leak guard), or closed sockets.
+    try {
+      if (sender.bot || !sender.micOn) return;
+      if (!pcm || pcm.length === 0 || pcm.length > MAX_VOICE_PCM_BASE64) return;
+      for (const { socket, player } of this.clients.values()) {
+        if (player.id === sender.id || player.bot) continue;
+        if (socket.readyState !== WebSocket.OPEN) continue;
+        this.send(socket, { type: "voice-data", fromId: sender.id, pcm });
+      }
+    } catch {
+      // Malformed voice must never crash the room.
     }
   }
 

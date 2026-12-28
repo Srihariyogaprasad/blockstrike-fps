@@ -4,7 +4,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { GameRoom } from "./room";
-import { isValidRoomCode, MAX_SIGNALING_BYTES, MAX_VOICE_PCM_BASE64, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
+import { isValidRoomCode, MAX_VOICE_PCM_BASE64, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
 
 const PORT = Number(process.env.PORT) || 3000;
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
@@ -43,8 +43,8 @@ const connections = new Map<WebSocket, {
   requestedRoomCode: string | null;
   gameplayWindowStartedAt: number;
   gameplayMessageCount: number;
-  signalWindowStartedAt: number;
-  signalMessageCount: number;
+  voiceStateWindowStartedAt: number;
+  voiceStateMessageCount: number;
   voiceWindowStartedAt: number;
   voiceMessageCount: number;
   lastPongAt: number;
@@ -246,7 +246,9 @@ const server = createServer((request, response) => {
 
 // Hard transport cap is slightly above the 16 KB application limit so oversized
 // signaling payloads are rejected cleanly by the schema handler instead of crashing the socket.
-const websocketServer = new WebSocketServer({ noServer: true, maxPayload: MAX_SIGNALING_BYTES * 2 });
+// Transport cap sits above the 8192-byte voice-data application limit so
+// oversized packets are rejected by the schema handler instead of the socket.
+const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 16_384 });
 
 server.on("upgrade", (request, socket, head) => {
   try {
@@ -292,8 +294,8 @@ websocketServer.on("connection", (socket, request) => {
       requestedRoomCode: requestUrl.searchParams.get("room"),
       gameplayWindowStartedAt: now,
       gameplayMessageCount: 0,
-      signalWindowStartedAt: now,
-      signalMessageCount: 0,
+      voiceStateWindowStartedAt: now,
+      voiceStateMessageCount: 0,
       voiceWindowStartedAt: now,
       voiceMessageCount: 0,
       lastPongAt: now,
@@ -307,8 +309,8 @@ websocketServer.on("connection", (socket, request) => {
         const now = Date.now();
         const rawData = Array.isArray(data) ? Buffer.concat(data)
           : Buffer.isBuffer(data) ? data : Buffer.from(new Uint8Array(data));
-        if (isBinary || rawData.byteLength > MAX_SIGNALING_BYTES) {
-          sendError(socket, "Message must be JSON and within 16 KB.");
+        if (isBinary || rawData.byteLength > 16_384) {
+          sendError(socket, "Message must be JSON and within size limits.");
           return;
         }
         let parsed: unknown;
@@ -323,25 +325,34 @@ websocketServer.on("connection", (socket, request) => {
           sendError(socket, "Invalid message schema.");
           return;
         }
-        const isRtc = message.type === "rtc-offer" || message.type === "rtc-answer"
-          || message.type === "rtc-ice" || message.type === "rtc-state";
-        if (isRtc) {
-          if (now - connection.signalWindowStartedAt >= 1_000) {
-            connection.signalWindowStartedAt = now;
-            connection.signalMessageCount = 0;
+        if (message.type === "voice-state") {
+          // Separate limiter: speaking/mic toggles never collide with gameplay.
+          if (now - connection.voiceStateWindowStartedAt >= 1_000) {
+            connection.voiceStateWindowStartedAt = now;
+            connection.voiceStateMessageCount = 0;
           }
-          connection.signalMessageCount++;
-          if (connection.signalMessageCount > 120) {
-            socket.close(1008, "Signaling rate exceeded");
+          connection.voiceStateMessageCount++;
+          if (connection.voiceStateMessageCount > 60) {
+            socket.close(1008, "Voice-state rate exceeded");
+            return;
+          }
+          if (rawData.byteLength > 2_048) {
+            sendError(socket, "voice-state message must be no larger than 2048 bytes.");
             return;
           }
         } else if (message.type === "voice-data") {
+          // Separate 20 pkt/s limiter, up to 8192 bytes: never shares the
+          // input/shoot limiter, so talking while shooting drops neither.
+          if (rawData.byteLength > MAX_VOICE_PCM_BASE64 + 512) {
+            sendError(socket, "voice-data packet exceeds the 8192 byte limit.");
+            return;
+          }
           if (now - connection.voiceWindowStartedAt >= 1_000) {
             connection.voiceWindowStartedAt = now;
             connection.voiceMessageCount = 0;
           }
           connection.voiceMessageCount++;
-          if (connection.voiceMessageCount > 12) {
+          if (connection.voiceMessageCount > 20) {
             // Voice relay is best-effort: silently drop excess packets to keep calls alive.
             return;
           }
@@ -485,28 +496,10 @@ function validateMessage(value: unknown): ClientMessage | null {
         yaw: wrapNumber(message.yaw),
         pitch: clampNumber(message.pitch, -1.55, 1.55),
       };
-    case "rtc-offer":
-      if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
-        || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.sdp !== "string" || message.sdp.length === 0 || message.sdp.length > MAX_SIGNALING_BYTES) return null;
-      return { type: "rtc-offer", targetId: message.targetId, sdp: message.sdp };
-    case "rtc-answer":
-      if (keys !== "sdp,targetId,type" || typeof message.targetId !== "string"
-        || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.sdp !== "string" || message.sdp.length === 0 || message.sdp.length > MAX_SIGNALING_BYTES) return null;
-      return { type: "rtc-answer", targetId: message.targetId, sdp: message.sdp };
-    case "rtc-ice":
-      if (keys !== "candidate,targetId,type" || typeof message.targetId !== "string"
-        || message.targetId.length === 0 || message.targetId.length > 64
-        || typeof message.candidate !== "string" || message.candidate.length === 0 || message.candidate.length > 4_096) return null;
-      return { type: "rtc-ice", targetId: message.targetId, candidate: message.candidate };
-    case "rtc-state":
-      if ((keys !== "muted,speaking,type" && keys !== "deafened,muted,speaking,type")
-        || typeof message.speaking !== "boolean" || typeof message.muted !== "boolean"
-        || (message.deafened !== undefined && typeof message.deafened !== "boolean")) return null;
-      return {
-        type: "rtc-state", speaking: message.speaking, muted: message.muted, deafened: message.deafened === true,
-      };
+    case "voice-state":
+      if (keys !== "micOn,speaking,type"
+        || typeof message.micOn !== "boolean" || typeof message.speaking !== "boolean") return null;
+      return { type: "voice-state", micOn: message.micOn, speaking: message.speaking };
     case "voice-data":
       if (keys !== "pcm,type" || typeof message.pcm !== "string"
         || message.pcm.length === 0 || message.pcm.length > MAX_VOICE_PCM_BASE64

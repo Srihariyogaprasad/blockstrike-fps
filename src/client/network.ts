@@ -1,5 +1,5 @@
 import { stepPlayerPhysics } from "../shared/physics";
-import { clamp, isValidRoomCode, MAX_VOICE_PCM_BASE64, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type RtcSignalMessage, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
+import { clamp, isValidRoomCode, MAX_VOICE_PCM_BASE64, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
 import type { InputSnapshot } from "./input";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
@@ -108,15 +108,9 @@ function isServerMessage(value: unknown): value is ServerMessage {
       return Number.isSafeInteger(value.id) && isFiniteNumber(value.serverTime);
     case "pong":
       return isFiniteNumber(value.t) && isFiniteNumber(value.serverTime);
-    case "rtc-offer":
-      return typeof value.fromId === "string" && typeof value.sdp === "string";
-    case "rtc-answer":
-      return typeof value.fromId === "string" && typeof value.sdp === "string";
-    case "rtc-ice":
-      return typeof value.fromId === "string" && typeof value.candidate === "string";
-    case "rtc-state":
-      return typeof value.fromId === "string" && typeof value.speaking === "boolean"
-        && typeof value.muted === "boolean" && typeof value.deafened === "boolean";
+    case "voice-state":
+      return typeof value.fromId === "string" && typeof value.micOn === "boolean"
+        && typeof value.speaking === "boolean";
     case "voice-data":
       return typeof value.fromId === "string" && typeof value.pcm === "string"
         && value.pcm.length > 0 && value.pcm.length <= MAX_VOICE_PCM_BASE64;
@@ -279,8 +273,9 @@ export class NetworkClient {
     this.send({ type: "grenade", yaw, pitch });
   }
 
-  sendRtcSignal(message: RtcSignalMessage): void {
-    this.send(message);
+  sendVoiceState(micOn: boolean, speaking: boolean): void {
+    if (!this.isConnected) return;
+    this.send({ type: "voice-state", micOn, speaking });
   }
 
   sendVoiceData(pcm: string): void {

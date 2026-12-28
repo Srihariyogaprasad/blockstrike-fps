@@ -234,11 +234,12 @@ export class GameHud {
 
   setVoiceState(
     micEnabled: boolean,
-    speakerMuted: boolean,
+    voiceMuted: boolean,
     speakingIds: Set<string>,
     voiceStatus = "",
     needsUnlock = false,
   ): void {
+    const speakerMuted = voiceMuted;
     this.speakingIds = speakingIds;
     const localSpeaking = this.localId !== null && speakingIds.has(this.localId);
     const micLabel = micEnabled ? "MIC ON [V]" : "MIC OFF [V]";
@@ -260,7 +261,7 @@ export class GameHud {
     this.voiceStatus.textContent = voiceStatus;
     this.voiceStatus.title = voiceStatus;
     this.voiceStatus.classList.toggle("hidden", voiceStatus.length === 0);
-    this.voiceStatus.classList.toggle("relay", voiceStatus.includes("Relay") || voiceStatus.includes("Mixed"));
+    this.voiceStatus.classList.toggle("relay", false);
 
     // Browser autoplay recovery pill
     this.voiceUnlockPill.classList.toggle("hidden", !needsUnlock);
