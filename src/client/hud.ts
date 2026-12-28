@@ -104,6 +104,7 @@ export class GameHud {
   private readonly playButton = element("button", "play-button", "CLICK TO PLAY");
   private readonly serverStatusPill = element("span", "server-status");
   private readonly publicModePill = element("div", "public-mode-pill", "FFA · 4 BOTS · AUTO-MAP");
+  private readonly loadoutBadge = element("div", "loadout-badge", "Vanguard · AR-47 Pulse");
   private readonly pauseInfo = element("p", "pause-info");
   private readonly pauseCopyButton = element("button", "pause-copy-button", "COPY INVITE LINK");
   private readonly pauseSfxButton = element("button", "pause-quick-button", "SFX ON");
@@ -600,6 +601,11 @@ export class GameHud {
       this.spotIndex.textContent = String(CLASS_ORDER.indexOf(this.selectedClass) + 1).padStart(2, "0");
     }
     if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
+    // Single sync point: every selection path (rail, arrows, ArrowLeft/Right,
+    // 1-7 keys, pause/death pills, saved loadout on startup) funnels through
+    // updateSpotlight, so the under-PLAY badge can never go stale.
+    this.loadoutBadge.textContent = `${weapon.className} · ${weapon.weaponName}`;
+    this.classLabel.textContent = weapon.className;
     if (this.spotlightImg) {
       this.spotlightImg.src = this.capturePreview(this.selectedClass);
       this.spotlightImg.classList.remove("spot-pop");
@@ -1180,7 +1186,8 @@ export class GameHud {
     }
     this.playButton.prepend(element("span", "play-ready-dot"));
     this.playButton.append(element("span", "play-arrow", "→"));
-    playSlot.append(this.playButton);
+    this.loadoutBadge.textContent = `${WEAPONS[this.selectedClass].className} · ${WEAPONS[this.selectedClass].weaponName}`;
+    playSlot.append(this.playButton, this.loadoutBadge);
     dock.append(callsignSlot, dockMid, playSlot);
 
     shell.append(topStrip, bodyRow, dock);
