@@ -598,6 +598,83 @@ export class GameRenderer {
     this.inspectUntil = performance.now() + 1400;
   }
 
+  private previewRenderTarget: THREE.WebGLRenderTarget | null = null;
+
+  /**
+   * Studio render of a first-person weapon model into a ~320x160 PNG data URL,
+   * using the SAME WebGL context (render target readback — no second context).
+   * Returns null on any failure; callers fall back to an SVG silhouette.
+   */
+  captureWeaponPreview(classId: ClassId, skinId: SkinId): string | null {
+    const previousSkin = this.localSkinId;
+    let restored = false;
+    try {
+      const source = this.viewModels.get(classId);
+      if (!source) return null;
+      if (!this.previewRenderTarget) {
+        this.previewRenderTarget = new THREE.WebGLRenderTarget(320, 160);
+      }
+      const rt = this.previewRenderTarget;
+      // Skin lives on shared viewmodel materials: apply, capture, restore.
+      this.applySkinToGroup(this.viewModel, skinId);
+      const restoreSkin = (): void => {
+        if (restored) return;
+        restored = true;
+        this.applySkinToGroup(this.viewModel, previousSkin);
+      };
+      const clone = source.clone(true);
+      const previewScene = new THREE.Scene();
+      const keyLight = new THREE.DirectionalLight("#fff1d8", 2.6);
+      keyLight.position.set(2.5, 3.5, -2);
+      const rimLight = new THREE.DirectionalLight("#67e8ff", 1.8);
+      rimLight.position.set(-3, 1.2, 2.5);
+      const fill = new THREE.HemisphereLight("#dfeaff", "#3a3f45", 1.1);
+      previewScene.add(keyLight, rimLight, fill, clone);
+      const box = new THREE.Box3().setFromObject(clone);
+      const center = box.getCenter(new THREE.Vector3());
+      const sphere = box.getBoundingSphere(new THREE.Sphere());
+      if (!Number.isFinite(sphere.radius) || sphere.radius <= 0) {
+        restoreSkin();
+        return null;
+      }
+      clone.position.set(-center.x, -center.y, -center.z);
+      const camera = new THREE.PerspectiveCamera(35, 2, 0.1, 50);
+      const dist = sphere.radius * 3.1;
+      const dir = new THREE.Vector3(0.78, 0.48, -1).normalize();
+      camera.position.copy(dir.multiplyScalar(dist));
+      camera.lookAt(0, 0, 0);
+      const previousAlpha = this.renderer.getClearAlpha();
+      this.renderer.setClearAlpha(0);
+      this.renderer.setRenderTarget(rt);
+      this.renderer.render(previewScene, camera);
+      const pixels = new Uint8Array(320 * 160 * 4);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, 320, 160, pixels);
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearAlpha(previousAlpha);
+      restoreSkin();
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 160;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      const image = context.createImageData(320, 160);
+      for (let y = 0; y < 160; y++) {
+        const srcRow = (159 - y) * 320 * 4;
+        image.data.set(pixels.subarray(srcRow, srcRow + 320 * 4), y * 320 * 4);
+      }
+      context.putImageData(image, 0, 0);
+      return canvas.toDataURL("image/png");
+    } catch {
+      try {
+        this.renderer.setRenderTarget(null);
+      } catch {
+        // Context may be lost; caller uses the SVG fallback.
+      }
+      if (!restored) this.applySkinToGroup(this.viewModel, previousSkin);
+      return null;
+    }
+  }
+
   /** Rebuild the arena for a new map, disposing every old mesh/geometry/material. */
   setMap(mapId: MapId): void {
     if (this.mapDef.id === mapId) return;
@@ -632,7 +709,10 @@ export class GameRenderer {
       });
       root.removeFromParent();
     };
-    for (const root of this.worldRoots) disposeObject(root);
+    for (const root of this.worldRoots) {
+      if (root instanceof THREE.InstancedMesh) root.dispose();
+      disposeObject(root);
+    }
     this.worldRoots.length = 0;
     this.jumpPadRings.length = 0;
     this.beaconLights.length = 0;
@@ -1218,6 +1298,8 @@ export class GameRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.previewRenderTarget?.dispose();
+    this.previewRenderTarget = null;
     this.resizeObserver?.disconnect();
     window.removeEventListener("resize", this.resizeFallback);
     this.renderer.domElement.removeEventListener("webglcontextlost", this.contextLostHandler);
@@ -1232,6 +1314,7 @@ export class GameRenderer {
     const trackedMaterials = new Set<THREE.Material>(this.materials.values());
     for (const root of this.worldRoots) {
       root.traverse((object) => {
+        if (object instanceof THREE.InstancedMesh) object.dispose();
         if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.LineSegments) {
           if (!disposedWorldGeometries.has(object.geometry)) {
             object.geometry.dispose();
@@ -1893,6 +1976,17 @@ export class GameRenderer {
   }
 
   private createSiteMarkersAndWatchtowers(): void {
+    // Dispose previous rebuild's marker textures/materials (map-switch leak guard).
+    for (const key of [...this.avatarTextures.keys()]) {
+      if (!key.startsWith("site-marker")) continue;
+      this.avatarTextures.get(key)?.dispose();
+      this.avatarTextures.delete(key);
+    }
+    for (const key of [...this.materials.keys()]) {
+      if (!key.startsWith("site-marker")) continue;
+      this.materials.get(key)?.dispose();
+      this.materials.delete(key);
+    }
     const markerTexture = pixelTexture(96, 48, (context) => {
       context.fillStyle = "rgba(17, 25, 27, .7)";
       context.fillRect(0, 0, 96, 48);

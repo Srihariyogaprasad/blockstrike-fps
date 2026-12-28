@@ -115,6 +115,13 @@ export class VoiceManager {
     };
   }
 
+  private micLevelRms = 0;
+
+  /** Live mic RMS level (0..~1) for the settings mic-test meter. */
+  getMicLevel(): number {
+    return this.micOn ? this.micLevelRms : 0;
+  }
+
   get isMicEnabled(): boolean {
     return this.micOn;
   }
@@ -384,6 +391,7 @@ export class VoiceManager {
     if (!this.micOn || !this.localId || input.length === 0) return;
 
     const level = rmsOf(input);
+    this.micLevelRms = level;
     const now = performance.now();
     if (level > NOISE_GATE_RMS) this.speakingUntil = now + SPEAKING_HANGOVER_MS;
     const speaking = now < this.speakingUntil;

@@ -11,6 +11,30 @@ const SKIN_LABELS: Record<SkinId, string> = {
   tactical: "Tactical", carbon: "Carbon Cyan", solar: "Solar Gold", crimson: "Crimson Ops", arctic: "Arctic",
 };
 const MODE_LABELS: Record<GameMode, string> = { FFA: "Free-For-All", TDM: "Team Deathmatch", GUNGAME: "Gun Game" };
+const WEAPON_TAGS: Record<ClassId, string> = {
+  triggerman: "AR", hunter: "SNIPER", runner: "SMG", vince: "SHOTGUN",
+  detective: "REVOLVER", commando: "LMG", marksman: "DMR",
+};
+
+/** Crisp stylized SVG silhouette used only if 3D snapshot capture fails. */
+function weaponFallbackSvg(classId: ClassId): string {
+  const barrel: Record<ClassId, number> = {
+    triggerman: 150, hunter: 190, runner: 105, vince: 165,
+    detective: 85, commando: 175, marksman: 180,
+  };
+  const len = barrel[classId];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">`
+    + `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">`
+    + `<stop offset="0" stop-color="#3a434c"/><stop offset="0.55" stop-color="#161b20"/>`
+    + `<stop offset="1" stop-color="#454f59"/></linearGradient></defs>`
+    + `<rect x="118" y="66" width="${len}" height="13" rx="3" fill="url(#g)"/>`
+    + `<rect x="104" y="58" width="46" height="26" rx="4" fill="url(#g)"/>`
+    + `<rect x="118" y="84" width="16" height="38" rx="3" fill="url(#g)"/>`
+    + `<rect x="84" y="70" width="26" height="20" rx="3" fill="url(#g)"/>`
+    + `<rect x="150" y="52" width="34" height="9" rx="2" fill="#22d3ee" opacity="0.85"/>`
+    + `</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -145,6 +169,21 @@ export class GameHud {
   private crosshairDotToggle: HTMLButtonElement | null = null;
   private crosshairDynamicToggle: HTMLButtonElement | null = null;
   private crosshairDotEl: HTMLSpanElement | null = null;
+  private timeSelect: HTMLSelectElement | null = null;
+  private crosshairSelect: HTMLSelectElement | null = null;
+  private crosshairPreview: HTMLDivElement | null = null;
+  private micMeterFill: HTMLDivElement | null = null;
+  private voiceSettingButton: HTMLButtonElement | null = null;
+  private readonly weaponThumbs = new Map<ClassId, HTMLImageElement>();
+  private spotlightImg: HTMLImageElement | null = null;
+  private spotlightName: HTMLElement | null = null;
+  private spotlightTag: HTMLSpanElement | null = null;
+  private readonly spotBars = new Map<string, HTMLDivElement>();
+  private readonly skinSwatches = new Map<SkinId, HTMLButtonElement>();
+  private privateSection: HTMLDivElement | null = null;
+  private publicSegButton: HTMLButtonElement | null = null;
+  private privateSegButton: HTMLButtonElement | null = null;
+  private lobbyPrivate = false;
 
   constructor(
     root: HTMLElement,
@@ -162,6 +201,8 @@ export class GameHud {
       toggleSpeaker: () => void;
       unlockVoice: () => void;
       voteMap: (mapId: MapId) => void;
+      weaponPreview?: (classId: ClassId, skinId: SkinId) => string | null;
+      micLevel?: () => number;
     },
     initialSettings: PlayerSettings = DEFAULT_SETTINGS,
   ) {
@@ -288,6 +329,7 @@ export class GameHud {
     this.micButton.append(document.createTextNode(micLabel));
     this.micButton.classList.toggle("active", micEnabled);
     this.micButton.classList.toggle("speaking", localSpeaking);
+    if (this.voiceSettingButton) this.voiceSettingButton.textContent = speakerLabel;
     this.speakerButton.textContent = speakerLabel;
     this.speakerButton.classList.toggle("muted", speakerMuted);
 
@@ -459,6 +501,61 @@ export class GameHud {
     ctx.beginPath();
     ctx.arc(cx, cy, 30, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  private capturePreview(classId: ClassId): string {
+    try {
+      const url = this.callbacks.weaponPreview?.(classId, this.settings.skinId);
+      if (url) return url;
+    } catch {
+      // Fall through to the SVG silhouette.
+    }
+    return weaponFallbackSvg(classId);
+  }
+
+  private lastPreviewSkin: SkinId | null = null;
+
+  refreshWeaponPreviews(): void {
+    // Guard: re-rendering 8 studio previews on every settings tick (e.g.
+    // slider drags) would jank — only capture when the skin actually changed
+    // or previews were never generated.
+    if (this.lastPreviewSkin !== this.settings.skinId || this.weaponThumbs.size === 0) {
+      this.lastPreviewSkin = this.settings.skinId;
+      for (const [classId, img] of this.weaponThumbs) {
+        img.src = this.capturePreview(classId);
+      }
+      if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
+    }
+    for (const [skinId, button] of this.skinSwatches) {
+      button.classList.toggle("active", skinId === this.settings.skinId);
+      button.setAttribute("aria-pressed", String(skinId === this.settings.skinId));
+    }
+  }
+
+  private updateSpotlight(): void {
+    const weapon = WEAPONS[this.selectedClass];
+    if (this.spotlightName) this.spotlightName.textContent = weapon.weaponName;
+    if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
+    if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
+    const stats: Record<string, number> = {
+      damage: Math.min(100, (weapon.bodyDamage / 72) * 100),
+      fireRate: Math.min(100, (1000 / weapon.fireIntervalMs / 13.3) * 100),
+      mobility: Math.min(100, (weapon.speed / 1.12) * 100),
+      capacity: Math.min(100, (weapon.magazine / 50) * 100),
+    };
+    for (const [key, value] of Object.entries(stats)) {
+      const fill = this.spotBars.get(key);
+      if (fill) fill.style.width = `${Math.round(Math.max(6, value))}%`;
+    }
+  }
+
+  private setLobbyMode(privateMode: boolean): void {
+    this.lobbyPrivate = privateMode;
+    if (this.privateSection) this.privateSection.classList.toggle("hidden", !privateMode);
+    if (this.publicSegButton) {
+      this.publicSegButton.classList.toggle("active", !privateMode);
+      this.privateSegButton?.classList.toggle("active", privateMode);
+    }
   }
 
   showDamage(source: Vec3): void {
@@ -655,6 +752,15 @@ export class GameHud {
     const speed = Math.hypot(local.velocity.x, local.velocity.z);
     const spreadExpand = this.settings.crosshairDynamic ? Math.min(speed * 0.6, 10) : 0;
     this.crosshair.style.setProperty("--spread", `${this.settings.crosshairGap + spreadExpand}px`);
+    if (this.micMeterFill) {
+      let level = 0;
+      try {
+        level = this.callbacks.micLevel?.() ?? 0;
+      } catch {
+        level = 0;
+      }
+      this.micMeterFill.style.width = `${Math.min(100, Math.max(0, level * 320))}%`;
+    }
     if (performance.now() - this.lastKillAt > 200) this.hitmarker.classList.remove("visible");
     if (frameNow - this.lastMinimapDrawAt >= 100) {
       this.lastMinimapDrawAt = frameNow;
@@ -706,6 +812,17 @@ export class GameHud {
     nameLabel.append(this.nameInput);
     const fields = element("div", "menu-fields");
     fields.append(nameLabel);
+    // Segmented Public / Private deploy toggle.
+    const segControl = element("div", "mode-segment");
+    this.publicSegButton = element("button", "mode-seg active", "PUBLIC MATCH");
+    this.privateSegButton = element("button", "mode-seg", "PRIVATE ROOM");
+    this.publicSegButton.type = "button";
+    this.privateSegButton.type = "button";
+    this.publicSegButton.addEventListener("click", () => this.setLobbyMode(false));
+    this.privateSegButton.addEventListener("click", () => this.setLobbyMode(true));
+    segControl.append(this.publicSegButton, this.privateSegButton);
+    fields.append(segControl);
+    this.privateSection = element("div", "private-section hidden");
     const roomLabel = element("label", "field-label", "ROOM CODE · OPTIONAL");
     this.roomCodeInput.type = "text";
     this.roomCodeInput.maxLength = 6;
@@ -732,6 +849,7 @@ export class GameHud {
     roomControls.append(this.createRoomButton);
     const inviteCode = new URL(location.href).searchParams.get("room");
     if (inviteCode !== null) {
+      this.setLobbyMode(true);
       if (isValidRoomCode(inviteCode)) {
         this.roomCodeInput.value = inviteCode;
         this.roomFeedback.textContent = `Private invite detected: ${inviteCode}`;
@@ -744,7 +862,8 @@ export class GameHud {
       this.roomFeedback.textContent = "Leave blank for public matchmaking.";
     }
     roomControls.append(this.roomFeedback);
-    fields.append(roomLabel, roomControls);
+    this.privateSection.append(roomLabel, roomControls);
+    fields.append(this.privateSection);
     // Private-room map + mode selector (used when a room code is present).
     const roomPrefs = element("div", "room-prefs");
     const mapLabel = element("label", "field-label", "PRIVATE MAP");
@@ -766,16 +885,23 @@ export class GameHud {
     this.roomModeSelect.value = "FFA";
     modePickLabel.append(this.roomModeSelect);
     roomPrefs.append(mapLabel, modePickLabel);
-    fields.append(roomPrefs);
+    this.privateSection.append(roomPrefs);
     const cards = element("div", "class-cards");
     for (const classId of CLASS_ORDER) {
       const weapon = WEAPONS[classId];
       const card = element("button", "class-card");
       card.type = "button";
       card.dataset.classId = classId;
+      const thumb = element("img", "weapon-thumb");
+      thumb.alt = weapon.weaponName;
+      thumb.src = weaponFallbackSvg(classId);
+      thumb.draggable = false;
+      this.weaponThumbs.set(classId, thumb);
       card.append(
+        thumb,
         element("span", "class-index", String(CLASS_ORDER.indexOf(classId) + 1).padStart(2, "0")),
         element("strong", "class-name", weapon.className),
+        element("span", "weapon-tag", WEAPON_TAGS[classId]),
         element("span", "class-weapon", weapon.weaponName),
         element("span", "class-stats", `${weapon.maxHealth} HP · ${weapon.speed.toFixed(2)}× SPEED`),
         element("span", "stat-track", ""),
@@ -790,18 +916,70 @@ export class GameHud {
       card.addEventListener("click", () => {
         this.selectedClass = classId;
         this.updateClassSelection();
+        this.updateSpotlight();
       });
       this.classCards.set(classId, card);
       cards.append(card);
     }
+    // Featured weapon spotlight (right column on desktop).
+    const spotlight = element("aside", "gun-spotlight");
+    this.spotlightImg = element("img", "spotlight-img");
+    this.spotlightImg.alt = "Selected weapon preview";
+    this.spotlightImg.src = weaponFallbackSvg(this.selectedClass);
+    this.spotlightImg.draggable = false;
+    this.spotlightName = element("strong", "spotlight-name", WEAPONS[this.selectedClass].weaponName);
+    this.spotlightTag = element("span", "spotlight-tag", WEAPON_TAGS[this.selectedClass]);
+    const spotHead = element("div", "spotlight-head");
+    spotHead.append(this.spotlightName, this.spotlightTag);
+    const spotBarsHost = element("div", "spotlight-bars");
+    for (const [key, label] of [["damage", "DAMAGE"], ["fireRate", "FIRE RATE"], ["mobility", "MOBILITY"], ["capacity", "CAPACITY"]] as const) {
+      const row = element("div", "spot-bar-row");
+      const fill = element("div", "spot-bar-fill");
+      this.spotBars.set(key, fill);
+      const track = element("div", "spot-bar-track");
+      track.append(fill);
+      row.append(element("span", "spot-bar-label", label), track);
+      spotBarsHost.append(row);
+    }
+    const swatchHost = element("div", "skin-swatches");
+    const swatchColors: Record<SkinId, string> = {
+      tactical: "#5a6b4a", carbon: "#22d3ee", solar: "#d8a838", crimson: "#c92a3a", arctic: "#dfe6ea",
+    };
+    for (const skinId of SKIN_IDS) {
+      const swatch = element("button", "skin-swatch", "");
+      swatch.type = "button";
+      swatch.title = SKIN_LABELS[skinId];
+      swatch.setAttribute("aria-label", `Weapon skin ${SKIN_LABELS[skinId]}`);
+      swatch.style.setProperty("--swatch", swatchColors[skinId]);
+      swatch.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.updateSettings({ skinId });
+        this.refreshWeaponPreviews();
+      });
+      this.skinSwatches.set(skinId, swatch);
+      swatchHost.append(swatch);
+    }
+    spotlight.append(
+      element("span", "eyebrow", "FEATURED"),
+      this.spotlightImg,
+      spotHead,
+      spotBarsHost,
+      element("span", "spot-label", "SKIN"),
+      swatchHost,
+    );
     this.updateClassSelection();
     const bottom = element("div", "menu-bottom");
     const classSection = element("div", "class-section");
-    classSection.append(element("span", "field-label", "SELECT OPERATOR"), cards);
+    classSection.append(element("span", "field-label", "ARSENAL"), cards);
     this.playButton.type = "button";
-    this.playButton.addEventListener("click", () => {
+    const startPlay = (): void => {
       const name = this.nameInput.value.replace(/[^a-zA-Z0-9 _-]/g, "").trim().slice(0, 16);
-      const rawRoomCode = this.roomCodeInput.value;
+      const rawRoomCode = this.lobbyPrivate ? this.roomCodeInput.value : "";
+      if (this.lobbyPrivate && !rawRoomCode) {
+        this.roomFeedback.textContent = "Enter a room code or tap CREATE & COPY INVITE LINK.";
+        this.roomFeedback.classList.add("room-feedback-error");
+        return;
+      }
       if (rawRoomCode && !isValidRoomCode(rawRoomCode)) {
         this.roomFeedback.textContent = "Room codes must be 4–6 uppercase letters or numbers.";
         this.roomFeedback.classList.add("room-feedback-error");
@@ -812,16 +990,33 @@ export class GameHud {
         (this.roomMapSelect?.value as MapId | undefined) ?? "outpost",
         (this.roomModeSelect?.value as GameMode | undefined) ?? "FFA",
       );
-    });
+    };
+    this.playButton.addEventListener("click", startPlay);
+    for (const input of [this.nameInput, this.roomCodeInput]) {
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          startPlay();
+        }
+      });
+    }
     const playArea = element("div", "play-area");
     this.playButton.append(element("span", "play-arrow", "↗"));
-    const keys = element("p", "key-legend", "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · G BOMB · V MIC · Q/F KNIFE · RMB AIM · R RELOAD · TAB SCORES");
+    const keys = element("p", "key-legend", this.touchMode
+      ? "LEFT STICK MOVE · DRAG FIRE TO AIM · JUMP · MIC TOP-CENTER"
+      : "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · G BOMB · V MIC · I INSPECT · Q/F KNIFE · RMB AIM · R RELOAD · TAB SCORES");
     playArea.append(this.playButton, keys);
-    bottom.append(classSection, playArea);
-    shell.append(toolbar, hero, fields, bottom);
+    const leftCol = element("div", "lobby-left");
+    leftCol.append(hero, fields, playArea);
+    const lobbyMain = element("div", "lobby-main");
+    lobbyMain.append(leftCol, spotlight);
+    bottom.append(classSection);
+    shell.append(toolbar, lobbyMain, bottom);
     this.startOverlay.append(shell);
     this.buildSettingsOverlay();
     this.refreshSettingLabels();
+    this.refreshWeaponPreviews();
+    this.updateSpotlight();
   }
 
   private buildGameHud(): void {
@@ -987,6 +1182,31 @@ export class GameHud {
     const close = this.makeIconButton("×", "Close settings", () => this.closeSettings());
     heading.append(close);
     panel.append(heading);
+    // Tabbed frosted-glass settings: Controls / Crosshair / Graphics / Audio.
+    const tabBar = element("div", "settings-tabs");
+    const controlsSection = element("div", "settings-tab-panel");
+    const crosshairSection = element("div", "settings-tab-panel hidden");
+    const graphicsSection = element("div", "settings-tab-panel hidden");
+    const audioSection = element("div", "settings-tab-panel hidden");
+    const tabSections = [controlsSection, crosshairSection, graphicsSection, audioSection];
+    const tabButtons: HTMLButtonElement[] = [];
+    for (const [index, label] of ["CONTROLS", "CROSSHAIR", "GRAPHICS", "AUDIO"].entries()) {
+      const tab = element("button", `settings-tab${index === 0 ? " active" : ""}`, label);
+      tab.type = "button";
+      tab.addEventListener("click", () => {
+        tabButtons.forEach((b, i) => b.classList.toggle("active", i === index));
+        tabSections.forEach((section, i) => section.classList.toggle("hidden", i !== index));
+      });
+      tabButtons.push(tab);
+      tabBar.append(tab);
+    }
+    panel.append(tabBar, controlsSection, crosshairSection, graphicsSection, audioSection);
+    // Live crosshair preview (top of the Crosshair tab).
+    this.crosshairPreview = element("div", "crosshair-preview");
+    const previewTicks = element("div", "crosshair-preview-inner");
+    for (let i = 0; i < 4; i++) previewTicks.append(element("i", `crosshair-tick tick-${i}`));
+    this.crosshairPreview.append(previewTicks);
+    crosshairSection.append(this.crosshairPreview);
 
     const sliders: {
       key: "lookSensitivity" | "adsSensitivity" | "fireDragSensitivity" | "fov" | "masterVolume"
@@ -1023,7 +1243,9 @@ export class GameHud {
       });
       top.append(output);
       row.append(top, input);
-      panel.append(row);
+      if (slider.key === "masterVolume") audioSection.append(row);
+      else if (slider.key.startsWith("crosshair")) crosshairSection.append(row);
+      else controlsSection.append(row);
     }
     const selects = [
       {
@@ -1057,6 +1279,8 @@ export class GameHud {
         select.append(option);
       }
       select.value = String(this.settings[selectSetting.key]);
+      if (selectSetting.key === "timeOfDay") this.timeSelect = select;
+      if (selectSetting.key === "crosshairColor") this.crosshairSelect = select;
       if (selectSetting.key === "graphicsQuality") this.graphicsSelect = select;
       if (selectSetting.key === "skinId") this.skinSelect = select;
       select.addEventListener("change", () => {
@@ -1071,7 +1295,8 @@ export class GameHud {
         }
       });
       row.append(select);
-      panel.append(row);
+      if (selectSetting.key === "crosshairColor") crosshairSection.append(row);
+      else graphicsSection.append(row);
     }
     const muteRow = element("div", "setting-toggle-row");
     muteRow.append(element("span", "setting-label", "MUTE AUDIO"));
@@ -1080,7 +1305,22 @@ export class GameHud {
     this.settingsMuteButton = mute;
     mute.addEventListener("click", () => this.toggleMute());
     muteRow.append(mute);
-    panel.append(muteRow);
+    audioSection.append(muteRow);
+    // Voice speaker mute + live mic test meter (Audio tab).
+    const voiceRow = element("div", "setting-toggle-row");
+    voiceRow.append(element("span", "setting-label", "VOICE CHAT SPEAKER"));
+    this.voiceSettingButton = element("button", "setting-toggle", "VOICE ON");
+    this.voiceSettingButton.type = "button";
+    this.voiceSettingButton.addEventListener("click", () => this.callbacks.toggleSpeaker());
+    voiceRow.append(this.voiceSettingButton);
+    audioSection.append(voiceRow);
+    const micTestRow = element("div", "setting-toggle-row");
+    micTestRow.append(element("span", "setting-label", "MIC TEST"));
+    const micMeter = element("div", "mic-meter");
+    this.micMeterFill = element("div", "mic-meter-fill");
+    micMeter.append(this.micMeterFill);
+    micTestRow.append(micMeter);
+    audioSection.append(micTestRow);
     const aimAssistRow = element("div", "setting-toggle-row");
     aimAssistRow.append(element("span", "setting-label", "MOBILE AIM ASSIST"));
     const aimAssist = element("button", "setting-toggle aim-assist-toggle");
@@ -1089,9 +1329,9 @@ export class GameHud {
       this.updateSettings({ mobileAimAssist: !this.settings.mobileAimAssist });
     });
     aimAssistRow.append(aimAssist);
-    panel.append(aimAssistRow);
+    controlsSection.append(aimAssistRow);
     const makeToggleRow = (
-      label: string, get: () => boolean, flip: () => void,
+      container: HTMLElement, label: string, get: () => boolean, flip: () => void,
     ): HTMLButtonElement => {
       const row = element("div", "setting-toggle-row");
       row.append(element("span", "setting-label", label));
@@ -1103,25 +1343,40 @@ export class GameHud {
         button.setAttribute("aria-pressed", String(get()));
       });
       row.append(button);
-      panel.append(row);
+      container.append(row);
       return button;
     };
-    this.telemetryToggle = makeToggleRow("TELEMETRY PILL (FPS / FT / PING)",
+    this.telemetryToggle = makeToggleRow(graphicsSection, "TELEMETRY PILL (FPS / FT / PING)",
       () => this.settings.telemetry, () => this.updateSettings({ telemetry: !this.settings.telemetry }));
-    this.crosshairDotToggle = makeToggleRow("CROSSHAIR CENTER DOT",
+    this.crosshairDotToggle = makeToggleRow(crosshairSection, "CROSSHAIR CENTER DOT",
       () => this.settings.crosshairDot, () => this.updateSettings({ crosshairDot: !this.settings.crosshairDot }));
-    this.crosshairDynamicToggle = makeToggleRow("CROSSHAIR DYNAMIC SPREAD",
+    this.crosshairDynamicToggle = makeToggleRow(crosshairSection, "CROSSHAIR DYNAMIC SPREAD",
       () => this.settings.crosshairDynamic, () => this.updateSettings({ crosshairDynamic: !this.settings.crosshairDynamic }));
 
     const actions = element("div", "settings-actions");
     const reset = element("button", "settings-reset", "RESET TO DEFAULT");
     reset.type = "button";
+    let resetArmed = false;
+    let resetTimer = 0;
     reset.addEventListener("click", () => {
+      if (!resetArmed) {
+        resetArmed = true;
+        reset.textContent = "CONFIRM RESET?";
+        resetTimer = window.setTimeout(() => {
+          resetArmed = false;
+          reset.textContent = "RESET TO DEFAULT";
+        }, 3_000);
+        return;
+      }
+      window.clearTimeout(resetTimer);
+      resetArmed = false;
+      reset.textContent = "RESET TO DEFAULT";
       this.settings = { ...DEFAULT_SETTINGS };
       this.audio.setMuted(this.settings.muted);
       this.audio.setMasterVolume(this.settings.masterVolume / 100);
       this.refreshSettingLabels();
-      this.callbacks.settingsChanged(this.settings);
+      this.refreshWeaponPreviews();
+      this.callbacks.settingsChanged({ ...this.settings });
     });
     const done = element("button", "settings-done", "DONE");
     done.type = "button";
@@ -1175,20 +1430,27 @@ export class GameHud {
             : `${value}px`;
     }
     const sliders = this.settingsOverlay.querySelectorAll<HTMLInputElement>(".setting-slider");
-    const keys = ["lookSensitivity", "adsSensitivity", "fireDragSensitivity", "fov", "masterVolume",
-      "crosshairSize", "crosshairThickness", "crosshairGap"] as const;
+    // DOM order: controls sliders, crosshair sliders, then audio master volume.
+    const keys = ["lookSensitivity", "adsSensitivity", "fireDragSensitivity", "fov",
+      "crosshairSize", "crosshairThickness", "crosshairGap", "masterVolume"] as const;
     sliders.forEach((slider, index) => { slider.value = String(this.settings[keys[index]!]); });
-    const selectors = this.settingsOverlay.querySelectorAll<HTMLSelectElement>(".setting-select");
-    selectors[0]!.value = this.settings.timeOfDay;
-    selectors[1]!.value = this.settings.crosshairColor;
+    if (this.timeSelect) this.timeSelect.value = this.settings.timeOfDay;
+    if (this.crosshairSelect) this.crosshairSelect.value = this.settings.crosshairColor;
     if (this.graphicsSelect) this.graphicsSelect.value = this.settings.graphicsQuality;
     if (this.skinSelect) this.skinSelect.value = this.settings.skinId;
     if (this.telemetryToggle) this.telemetryToggle.textContent = this.settings.telemetry ? "ON" : "OFF";
     if (this.crosshairDotToggle) this.crosshairDotToggle.textContent = this.settings.crosshairDot ? "ON" : "OFF";
     if (this.crosshairDynamicToggle) this.crosshairDynamicToggle.textContent = this.settings.crosshairDynamic ? "ON" : "OFF";
-    // Live crosshair customizer variables.
+    // Live crosshair customizer variables (HUD crosshair + settings preview).
     this.crosshair.style.setProperty("--ch-size", `${this.settings.crosshairSize}px`);
     this.crosshair.style.setProperty("--ch-thick", `${this.settings.crosshairThickness}px`);
+    this.crosshair.style.setProperty("--spread", `${this.settings.crosshairGap}px`);
+    if (this.crosshairPreview) {
+      this.crosshairPreview.style.setProperty("--ch-size", `${this.settings.crosshairSize}px`);
+      this.crosshairPreview.style.setProperty("--ch-thick", `${this.settings.crosshairThickness}px`);
+      this.crosshairPreview.style.setProperty("--spread", `${this.settings.crosshairGap}px`);
+      this.crosshairPreview.dataset.crosshair = this.settings.crosshairColor;
+    }
     if (this.crosshairDotEl) this.crosshairDotEl.classList.toggle("hidden", !this.settings.crosshairDot);
     const mutedLabel = this.settings.muted ? "SOUND OFF" : "SOUND ON";
     // Stored reference: ".setting-toggle" also matches the aim-assist toggle.

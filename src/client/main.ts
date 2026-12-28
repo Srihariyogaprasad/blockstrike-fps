@@ -153,6 +153,7 @@ const hud = new GameHud(hudRoot, audio, {
     renderer.setGraphicsQuality(settings.graphicsQuality);
     renderer.setLocalSkin(settings.skinId);
     network.sendSkin(settings.skinId);
+    hud.refreshWeaponPreviews();
   },
   swapWeapon: () => network.toggleWeapon(),
   throwGrenade: () => attemptGrenade(),
@@ -168,6 +169,8 @@ const hud = new GameHud(hudRoot, audio, {
   voteMap: (mapId) => {
     network.voteMap(mapId);
   },
+  weaponPreview: (classId, skinId) => renderer.captureWeaponPreview(classId, skinId),
+  micLevel: () => voice.getMicLevel(),
 }, playerSettings);
 
 renderer.setGraphicsQuality(playerSettings.graphicsQuality);
