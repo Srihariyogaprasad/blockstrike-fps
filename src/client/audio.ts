@@ -53,12 +53,39 @@ export class GameAudio {
       this.noise(0.045, 0.12 * attenuation, 0.018, 10_500);
       this.tone(1_240, 0.045, "square", 0.065 * attenuation, 710, 0.36);
       this.tone(780, 0.055, "triangle", 0.07 * attenuation, 490, 0.43);
+    } else if (classId === "vince") {
+      // Shotgun: deep boom + pump rack.
+      this.tone(64, 0.42, "sine", 0.34 * attenuation, 28);
+      this.noise(0.16, 0.26 * attenuation, 0, 1_900);
+      this.noise(0.05, 0.08 * attenuation, 0.16, 3_400);
+      this.tone(210, 0.05, "square", 0.05 * attenuation, 120, 0.17);
+    } else if (classId === "detective") {
+      // Heavy revolver: sharp crack + metallic ring.
+      this.tone(140, 0.22, "triangle", 0.24 * attenuation, 55);
+      this.noise(0.09, 0.2 * attenuation, 0, 3_600);
+      this.tone(2_900, 0.18, "sine", 0.045 * attenuation, 2_400, 0.01);
+    } else if (classId === "commando") {
+      // LMG: heavy sustained thump.
+      this.tone(96, 0.15, "triangle", 0.2 * attenuation, 44);
+      this.noise(0.06, 0.16 * attenuation, 0, 2_200);
+      this.tone(150, 0.08, "sine", 0.09 * attenuation, 70, 0.005);
+    } else if (classId === "marksman") {
+      // DMR: crisp mid crack.
+      this.tone(104, 0.2, "triangle", 0.21 * attenuation, 42);
+      this.noise(0.07, 0.17 * attenuation, 0, 4_800);
+      this.tone(1_560, 0.05, "sine", 0.04 * attenuation, 800, 0.01);
     } else {
       this.tone(205, 0.065, "triangle", 0.13 * attenuation, 102);
       this.noise(0.035, 0.09 * attenuation, 0, 4_800);
       this.tone(2_250, 0.022, "square", 0.035 * attenuation, 1_100, 0.008);
     }
     this.shotPan = 0;
+  }
+
+  pump(): void {
+    this.ensureContext();
+    this.noise(0.04, 0.07, 0, 3_200);
+    this.tone(240, 0.04, "square", 0.05, 150, 0.05);
   }
 
   reload(durationMs = 1_500): void {

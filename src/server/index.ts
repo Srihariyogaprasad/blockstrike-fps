@@ -4,7 +4,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { GameRoom } from "./room";
-import { isValidRoomCode, MAX_VOICE_PCM_BASE64, sanitizeName, type ClassId, type ClientMessage } from "../shared/types";
+import { GAME_MODES, isValidRoomCode, MAP_IDS, MAX_VOICE_PCM_BASE64, sanitizeName, SKIN_IDS, type ClassId, type ClientMessage, type GameMode, type MapId, type SkinId } from "../shared/types";
 
 const PORT = Number(process.env.PORT) || 3000;
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
@@ -380,7 +380,7 @@ websocketServer.on("connection", (socket, request) => {
           if (connection.requestedRoomCode) {
             room = [...rooms].find((candidate) => candidate.isPrivate
               && candidate.roomCode === connection.requestedRoomCode)
-              ?? createRoom(connection.requestedRoomCode);
+              ?? createRoom(connection.requestedRoomCode, message.mapId ?? "outpost", message.mode ?? "FFA");
             if (room.isFull) {
               sendError(socket, "Room is full");
               return;
@@ -396,7 +396,7 @@ websocketServer.on("connection", (socket, request) => {
             const fallbackName = uniqueGuestName(guest);
             let name = sanitizeName(message.name, fallbackName);
             if (/^Guest_\d{4}$/.test(name)) name = uniqueGuestName(name);
-            const player = room.join(socket, name, message.classId);
+            const player = room.join(socket, name, message.classId, message.skinId ?? "tactical");
             connection.playerId = player.id;
           } catch (error) {
             if (room.humanCount === 0) {
@@ -443,9 +443,9 @@ websocketServer.on("connection", (socket, request) => {
   }
 });
 
-function createRoom(roomCode: string | null = null): GameRoom {
+function createRoom(roomCode: string | null = null, mapId: MapId = "outpost", mode: GameMode = "FFA"): GameRoom {
   if (rooms.size >= MAX_ACTIVE_ROOMS) throw new Error("The server is at room capacity. Try again shortly.");
-  const room = new GameRoom((emptyRoom) => rooms.delete(emptyRoom), roomCode);
+  const room = new GameRoom((emptyRoom) => rooms.delete(emptyRoom), roomCode, mapId, mode);
   rooms.add(room);
   return room;
 }
@@ -466,10 +466,21 @@ function validateMessage(value: unknown): ClientMessage | null {
   const keys = Object.keys(message).sort().join(",");
   const finite = (input: unknown): input is number => typeof input === "number" && Number.isFinite(input);
   switch (message.type) {
-    case "join":
-      if (keys !== "classId,name,type" || typeof message.name !== "string" || message.name.length > 64
+    case "join": {
+      const allowedKeys = new Set(["classId", "mode", "name", "skinId", "mapId", "type"]);
+      if (!Object.keys(message).every((k) => allowedKeys.has(k))
+        || typeof message.name !== "string" || message.name.length > 64
         || !isClassId(message.classId)) return null;
-      return { type: "join", name: message.name, classId: message.classId };
+      if (message.mapId !== undefined && !MAP_IDS.includes(message.mapId as MapId)) return null;
+      if (message.mode !== undefined && !GAME_MODES.includes(message.mode as GameMode)) return null;
+      if (message.skinId !== undefined && !SKIN_IDS.includes(message.skinId as SkinId)) return null;
+      return {
+        type: "join", name: message.name, classId: message.classId,
+        mapId: message.mapId as MapId | undefined,
+        mode: message.mode as GameMode | undefined,
+        skinId: message.skinId as SkinId | undefined,
+      };
+    }
     case "input":
       if (keys !== "ads,crouch,jump,moveF,moveR,pitch,seq,type,yaw"
         || !finite(message.seq) || !Number.isSafeInteger(message.seq) || message.seq < 0
@@ -514,6 +525,12 @@ function validateMessage(value: unknown): ClientMessage | null {
     case "class":
       return keys === "classId,type" && isClassId(message.classId)
         ? { type: "class", classId: message.classId } : null;
+    case "skin":
+      return keys === "skinId,type" && SKIN_IDS.includes(message.skinId as SkinId)
+        ? { type: "skin", skinId: message.skinId as SkinId } : null;
+    case "vote-map":
+      return keys === "mapId,type" && MAP_IDS.includes(message.mapId as MapId)
+        ? { type: "vote-map", mapId: message.mapId as MapId } : null;
     case "ping":
       return keys === "t,type" && finite(message.t) ? { type: "ping", t: message.t } : null;
     case "pong":
@@ -525,7 +542,8 @@ function validateMessage(value: unknown): ClientMessage | null {
 }
 
 function isClassId(value: unknown): value is ClassId {
-  return value === "triggerman" || value === "hunter" || value === "runner";
+  return value === "triggerman" || value === "hunter" || value === "runner"
+    || value === "vince" || value === "detective" || value === "commando" || value === "marksman";
 }
 
 function clampNumber(value: number, min: number, max: number): number {

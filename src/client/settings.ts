@@ -1,5 +1,8 @@
+import { SKIN_IDS, type SkinId } from "../shared/types";
+
 export type TimeOfDay = "day" | "sunset" | "night" | "auto";
-export type CrosshairColor = "cyan" | "green" | "white" | "red" | "gold";
+export type CrosshairColor = "cyan" | "green" | "white" | "red" | "gold" | "magenta";
+export type GraphicsQuality = "ultra" | "balanced" | "performance";
 
 export interface PlayerSettings {
   lookSensitivity: number;
@@ -11,6 +14,14 @@ export interface PlayerSettings {
   mobileAimAssist: boolean;
   timeOfDay: TimeOfDay;
   crosshairColor: CrosshairColor;
+  crosshairSize: number;
+  crosshairThickness: number;
+  crosshairGap: number;
+  crosshairDot: boolean;
+  crosshairDynamic: boolean;
+  graphicsQuality: GraphicsQuality;
+  telemetry: boolean;
+  skinId: SkinId;
 }
 
 export const DEFAULT_SETTINGS: PlayerSettings = {
@@ -23,15 +34,28 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   mobileAimAssist: true,
   timeOfDay: "day",
   crosshairColor: "cyan",
+  crosshairSize: 8,
+  crosshairThickness: 2,
+  crosshairGap: 4,
+  crosshairDot: true,
+  crosshairDynamic: true,
+  graphicsQuality: "balanced",
+  telemetry: true,
+  skinId: "tactical",
 };
 
-const STORAGE_KEY = "blockstrike.settings.v2";
+const STORAGE_KEY = "blockstrike.settings.v3";
 const TIME_PRESETS: TimeOfDay[] = ["day", "sunset", "night", "auto"];
-const CROSSHAIR_COLORS: CrosshairColor[] = ["cyan", "green", "white", "red", "gold"];
+const CROSSHAIR_COLORS: CrosshairColor[] = ["cyan", "green", "white", "red", "gold", "magenta"];
+const GRAPHICS_QUALITIES: GraphicsQuality[] = ["ultra", "balanced", "performance"];
 
 function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
+}
+
+function boundedBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
 }
 
 export function normalizeSettings(value: unknown): PlayerSettings {
@@ -45,13 +69,22 @@ export function normalizeSettings(value: unknown): PlayerSettings {
     fireDragSensitivity: boundedNumber(stored.fireDragSensitivity, DEFAULT_SETTINGS.fireDragSensitivity, 0.2, 3),
     fov: boundedNumber(stored.fov, DEFAULT_SETTINGS.fov, 70, 105),
     masterVolume: boundedNumber(stored.masterVolume, DEFAULT_SETTINGS.masterVolume, 0, 100),
-    muted: typeof stored.muted === "boolean" ? stored.muted : DEFAULT_SETTINGS.muted,
-    mobileAimAssist: typeof stored.mobileAimAssist === "boolean"
-      ? stored.mobileAimAssist : DEFAULT_SETTINGS.mobileAimAssist,
+    muted: boundedBool(stored.muted, DEFAULT_SETTINGS.muted),
+    mobileAimAssist: boundedBool(stored.mobileAimAssist, DEFAULT_SETTINGS.mobileAimAssist),
     timeOfDay: TIME_PRESETS.includes(stored.timeOfDay as TimeOfDay)
       ? stored.timeOfDay as TimeOfDay : DEFAULT_SETTINGS.timeOfDay,
     crosshairColor: CROSSHAIR_COLORS.includes(stored.crosshairColor as CrosshairColor)
       ? stored.crosshairColor as CrosshairColor : DEFAULT_SETTINGS.crosshairColor,
+    crosshairSize: boundedNumber(stored.crosshairSize, DEFAULT_SETTINGS.crosshairSize, 4, 14),
+    crosshairThickness: boundedNumber(stored.crosshairThickness, DEFAULT_SETTINGS.crosshairThickness, 1, 4),
+    crosshairGap: boundedNumber(stored.crosshairGap, DEFAULT_SETTINGS.crosshairGap, 0, 10),
+    crosshairDot: boundedBool(stored.crosshairDot, DEFAULT_SETTINGS.crosshairDot),
+    crosshairDynamic: boundedBool(stored.crosshairDynamic, DEFAULT_SETTINGS.crosshairDynamic),
+    graphicsQuality: GRAPHICS_QUALITIES.includes(stored.graphicsQuality as GraphicsQuality)
+      ? stored.graphicsQuality as GraphicsQuality : DEFAULT_SETTINGS.graphicsQuality,
+    telemetry: boundedBool(stored.telemetry, DEFAULT_SETTINGS.telemetry),
+    skinId: SKIN_IDS.includes(stored.skinId as SkinId)
+      ? stored.skinId as SkinId : DEFAULT_SETTINGS.skinId,
   };
 }
 

@@ -1,5 +1,6 @@
 import "./style.css";
-import { ARENA_BLOCKS } from "../shared/map";
+import { getMap } from "../shared/maps";
+import type { GameMode, MapId } from "../shared/types";
 import { getAimDirection, playerBodyBoxes, rayAabb } from "../shared/physics";
 import { CROUCH_EYE_Y, FIXED_DT, STAND_EYE_Y, type ClassId, type KillEvent, type PublicPlayer, type ServerMessage } from "../shared/types";
 import { CLASS_ORDER, WEAPONS } from "../shared/weapons";
@@ -57,6 +58,11 @@ try {
     setSpeakingIds: noop,
     addShotEvent: noop,
     addHitFeedback: noop,
+    setMap: noop,
+    setGraphicsQuality: noop,
+    setLocalSkin: noop,
+    inspectWeapon: noop,
+    currentMapId: "outpost",
   } as unknown as GameRenderer;
 }
 let input: InputController;
@@ -114,11 +120,12 @@ function syncVoiceHud(): void {
 }
 
 const hud = new GameHud(hudRoot, audio, {
-  play: (name, classId, roomCode) => {
+  play: (name, classId, roomCode, mapId, mode) => {
     audio.unlock();
     voice.unlockPlayback();
     localName = name;
-    network.connect(name, classId, roomCode);
+    network.setPreferred(mapId, mode);
+    network.connect(name, classId, roomCode, playerSettings.skinId);
     if (!touchMode) input.requestPointerLock();
   },
   reconnect: () => network.reconnectNow(),
@@ -143,6 +150,9 @@ const hud = new GameHud(hudRoot, audio, {
     input.setSensitivity(settings.lookSensitivity, settings.adsSensitivity, settings.fireDragSensitivity);
     renderer.setTimeOfDay(settings.timeOfDay);
     renderer.setBaseFov(settings.fov);
+    renderer.setGraphicsQuality(settings.graphicsQuality);
+    renderer.setLocalSkin(settings.skinId);
+    network.sendSkin(settings.skinId);
   },
   swapWeapon: () => network.toggleWeapon(),
   throwGrenade: () => attemptGrenade(),
@@ -155,7 +165,13 @@ const hud = new GameHud(hudRoot, audio, {
   unlockVoice: () => {
     voice.unlockPlayback();
   },
+  voteMap: (mapId) => {
+    network.voteMap(mapId);
+  },
 }, playerSettings);
+
+renderer.setGraphicsQuality(playerSettings.graphicsQuality);
+renderer.setLocalSkin(playerSettings.skinId);
 
 let lastMicToggleAt = -Infinity;
 let lastSpeakerToggleAt = -Infinity;
@@ -204,6 +220,9 @@ input = new InputController(renderer.canvas, {
   toggleSpeaker: () => {
     toggleSpeakerWithToast();
   },
+  inspect: () => {
+    renderer.inspectWeapon();
+  },
 }, hud.touchControls);
 input.setSensitivity(
   playerSettings.lookSensitivity,
@@ -215,10 +234,18 @@ renderer.canvas.addEventListener("click", () => {
   if (!touchMode && network.isConnected && !input.isLocked) input.requestPointerLock();
 });
 
+function applyMap(mapId: MapId, mode: GameMode): void {
+  const def = getMap(mapId);
+  if (renderer.currentMapId !== mapId) renderer.setMap(mapId);
+  hud.setMapData(def.blocks, def.size, def.jumpPads);
+  hud.setMode(mode);
+}
+
 function handleServerMessage(message: ServerMessage): void {
   if (message.type === "joined") {
     latestPhase = message.phase;
     latestTimeLeft = message.timeLeft;
+    applyMap(message.mapId, message.mode);
     localName = message.name;
     hud.joined(message.id, message.name, message.roomCode);
     voice.setLocalPlayer(message.id);
@@ -237,6 +264,8 @@ function handleServerMessage(message: ServerMessage): void {
   } else if (message.type === "snapshot") {
     latestPhase = message.phase;
     latestTimeLeft = message.timeLeft;
+    applyMap(message.mapId, message.mode);
+    hud.setMinimapGrenades(message.grenades);
     const local = message.players.find((player) => player.id === network.id);
     if (local && !localWasAlive && local.alive) input.setAim(local.yaw, local.pitch);
     if (local) localWasAlive = local.alive;
@@ -300,6 +329,7 @@ function handleServerMessage(message: ServerMessage): void {
       );
     }
     if (message.shooterId !== network.id) {
+      hud.noteFiring(message.shooterId);
       const local = localPlayer();
       const distance = local
         ? Math.hypot(local.position.x - message.origin.x, local.position.y - message.origin.y, local.position.z - message.origin.z)
@@ -321,13 +351,17 @@ function handleServerMessage(message: ServerMessage): void {
   } else if (message.type === "matchEnd") {
     latestPhase = "ENDED";
     latestTimeLeft = message.timeLeft;
+    hud.setPodiumInfo(message.maps, message.winnerTeam, message.winnerId, message.mode);
     input.setMobileActive(false);
     audio.matchEnd();
   } else if (message.type === "matchStart") {
     latestPhase = "PLAYING";
     latestTimeLeft = message.timeLeft;
+    applyMap(message.mapId, message.mode);
     syncMobileInput();
     audio.matchStart();
+  } else if (message.type === "mapVotes") {
+    hud.setMapVotes(message.votes);
   }
 }
 
@@ -384,7 +418,7 @@ function aimSnapshot() {
       const dot = aimDirection.x * direction.x + aimDirection.y * direction.y + aimDirection.z * direction.z;
       const error = Math.acos(Math.max(-1, Math.min(1, dot)));
       if (error > 0.055 || (closest && error >= closest.error)) continue;
-      const wallDistance = ARENA_BLOCKS.reduce((nearest, block) => {
+      const wallDistance = getMap(network.currentMapId).blocks.reduce((nearest, block) => {
         const hitDistance = rayAabb(origin, direction, block, distance);
         return hitDistance === null ? nearest : Math.min(nearest, hitDistance);
       }, Number.POSITIVE_INFINITY);
@@ -525,6 +559,7 @@ function updateFrame(now: number): void {
   const aim = aimSnapshot();
   const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
   const smoothPos = network.getInterpolatedPosition(alpha, delta) ?? network.predictedPosition;
+  if (player) hud.setLocalPose(player.position.x, player.position.z, aim.yaw);
   const mobileActive = hud.update(network.players, latestPhase, latestTimeLeft, fps, aim.ads);
   input.setMobileActive(mobileActive);
   renderer.update(

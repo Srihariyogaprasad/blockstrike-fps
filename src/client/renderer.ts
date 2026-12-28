@@ -1,10 +1,10 @@
 import * as THREE from "three";
-import { ARENA_BLOCKS, JUMP_PADS, LADDER_ZONES } from "../shared/map";
-import { CROUCH_EYE_Y, HEAD_HEIGHT, HEAD_WIDTH, STAND_EYE_Y, STAND_HEIGHT, type ClassId, type PublicGrenade, type PublicPlayer, type Vec3 } from "../shared/types";
+import { getMap, type MapDefinition } from "../shared/maps";
+import { CROUCH_EYE_Y, HEAD_HEIGHT, HEAD_WIDTH, STAND_EYE_Y, STAND_HEIGHT, type ClassId, type MapId, type PublicGrenade, type PublicPlayer, type SkinId, type TeamId, type Vec3 } from "../shared/types";
 import { rayAabb } from "../shared/physics";
 import { WEAPONS } from "../shared/weapons";
 import type { WeaponSlot } from "../shared/types";
-import type { TimeOfDay } from "./settings";
+import type { GraphicsQuality, TimeOfDay } from "./settings";
 
 interface Avatar {
   group: THREE.Group;
@@ -33,6 +33,10 @@ interface Avatar {
   muzzleMaterial: THREE.MeshBasicMaterial;
   materials: THREE.Material[];
   standardMaterials: THREE.MeshStandardMaterial[];
+  skinMetal: THREE.MeshStandardMaterial;
+  skinAccent: THREE.MeshStandardMaterial;
+  skinId: SkinId;
+  team: TeamId | null;
   health: number;
   drawnHealth: number;
   flashUntil: number;
@@ -147,6 +151,18 @@ const PALETTES: Record<ClassId, { cloth: string; accent: string; skin: string }>
   triggerman: { cloth: "#41634e", accent: "#e0a84d", skin: "#d1a17b" },
   hunter: { cloth: "#48576d", accent: "#df775a", skin: "#e2bd93" },
   runner: { cloth: "#744f3e", accent: "#67c6c0", skin: "#c99370" },
+  vince: { cloth: "#5d4a2f", accent: "#e0873a", skin: "#d8b08c" },
+  detective: { cloth: "#3d3648", accent: "#c9a94e", skin: "#e6c39c" },
+  commando: { cloth: "#44503c", accent: "#9db35c", skin: "#caa27a" },
+  marksman: { cloth: "#37424a", accent: "#6fb7d8", skin: "#dcb28a" },
+};
+
+export const SKIN_PALETTES: Record<SkinId, { body: string; accent: string; metalness: number }> = {
+  tactical: { body: "#2c3230", accent: "#5a6b4a", metalness: 0.35 },
+  carbon: { body: "#14181c", accent: "#22d3ee", metalness: 0.65 },
+  solar: { body: "#8f6a1d", accent: "#2a2118", metalness: 0.9 },
+  crimson: { body: "#232326", accent: "#c92a3a", metalness: 0.45 },
+  arctic: { body: "#dfe6ea", accent: "#5f7182", metalness: 0.3 },
 };
 
 let canvasFallbackWarningShown = false;
@@ -357,7 +373,7 @@ function makeFaceTexture(classId: ClassId, bot: boolean): THREE.CanvasTexture {
   });
 }
 
-function nameTexture(name: string): THREE.CanvasTexture {
+function nameTexture(name: string, team: TeamId | null = null): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 128;
@@ -366,7 +382,7 @@ function nameTexture(name: string): THREE.CanvasTexture {
   if (context) {
     context.fillStyle = "rgba(19, 28, 25, .82)";
     context.fillRect(16, 19, 480, 88);
-    context.fillStyle = "#d4b66f";
+    context.fillStyle = team === "red" ? "#e0483c" : team === "blue" ? "#3c8de0" : "#d4b66f";
     context.fillRect(25, 28, 5, 70);
     context.font = "bold 42px Arial, sans-serif";
     context.textAlign = "center";
@@ -524,6 +540,116 @@ export class GameRenderer {
   private landingDip = 0;
   private previousFallSpeed = 0;
   private disposed = false;
+  private mapDef: MapDefinition = getMap("outpost");
+  private localSkinId: SkinId = "tactical";
+  private inspectUntil = 0;
+  private particleScale = 1;
+
+  get currentMapId(): MapId {
+    return this.mapDef.id;
+  }
+
+  setGraphicsQuality(quality: GraphicsQuality): void {
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === "performance") {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
+      this.particleScale = 0.4;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = 90;
+        this.scene.fog.far = 200;
+      }
+    } else if (quality === "ultra") {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.particleScale = 1.6;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = 140;
+        this.scene.fog.far = 320;
+      }
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.particleScale = 1;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = 120;
+        this.scene.fog.far = 290;
+      }
+    }
+    this.resize();
+  }
+
+  setLocalSkin(skinId: SkinId): void {
+    if (this.localSkinId === skinId) return;
+    this.localSkinId = skinId;
+    this.applySkinToGroup(this.viewModel, skinId);
+  }
+
+  private applySkinToGroup(root: THREE.Object3D, skinId: SkinId): void {
+    const palette = SKIN_PALETTES[skinId];
+    root.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      const material = mesh.material as THREE.MeshStandardMaterial | undefined;
+      if (material && "color" in material && material.userData.skinPart) {
+        material.color.set(material.userData.skinPart === "accent" ? palette.accent : palette.body);
+        material.metalness = palette.metalness;
+      }
+    });
+  }
+
+  inspectWeapon(): void {
+    this.inspectUntil = performance.now() + 1400;
+  }
+
+  /** Rebuild the arena for a new map, disposing every old mesh/geometry/material. */
+  setMap(mapId: MapId): void {
+    if (this.mapDef.id === mapId) return;
+    this.mapDef = getMap(mapId);
+    this.disposeWorldRoots();
+    try { this.createMap(); } catch (error) { this.logSetupError(`map ${mapId}`, error); }
+    try { this.createArenaDecorations(); } catch (error) { this.logSetupError("decorations", error); }
+    try { this.createEnvironmentalAccents(); } catch (error) { this.logSetupError("environment accents", error); }
+    try {
+      this.createLaddersAndJumpPads();
+      this.createAmbientParticles();
+    } catch (error) { this.logSetupError("ladders/jump pads", error); }
+    this.lastSkyUpdateAt = -Infinity;
+    this.lastLightingUpdateAt = -Infinity;
+  }
+
+  private disposeWorldRoots(): void {
+    const cached = new Set<THREE.Material>([
+      ...this.materials.values(),
+      ...this.viewModelMaterials,
+    ]);
+    const disposeObject = (root: THREE.Object3D): void => {
+      root.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        for (const material of materials) {
+          if (!cached.has(material)) material.dispose();
+        }
+        const light = object as THREE.PointLight;
+        if (light.isLight) light.dispose();
+      });
+      root.removeFromParent();
+    };
+    for (const root of this.worldRoots) disposeObject(root);
+    this.worldRoots.length = 0;
+    this.jumpPadRings.length = 0;
+    this.beaconLights.length = 0;
+    this.clouds.length = 0;
+    this.banners.length = 0;
+    this.turbines.length = 0;
+    this.holoRings.length = 0;
+    if (this.ambientParticles) {
+      disposeObject(this.ambientParticles);
+      this.ambientParticles = null;
+    }
+    // Clear pooled map-bound effects so stale decals never reference old meshes.
+    for (const decal of [...this.activeDecals]) {
+      decal.mesh.removeFromParent();
+    }
+    this.activeDecals.length = 0;
+  }
 
   constructor(private readonly container: HTMLElement, mobileMode = false) {
     let webglRenderer: THREE.WebGLRenderer;
@@ -834,6 +960,11 @@ export class GameRenderer {
         : now < avatar.flashUntil ? "#ffffff"
           : player.health < player.maxHealth * 0.35 ? "#df7770" : "#ffffff";
       avatar.standardMaterials.forEach((material) => material.color.set(tint));
+      // Re-apply cosmetic skin + team colors wiped by the flash tint above.
+      avatar.skinMetal.color.set(SKIN_PALETTES[player.skinId].body);
+      avatar.skinAccent.color.set(player.team === "red" ? "#e0483c" : player.team === "blue" ? "#3c8de0" : PALETTES[player.classId].accent);
+      avatar.skinId = player.skinId;
+      avatar.team = player.team;
       avatar.healthBar.visible = player.health < player.maxHealth || now < avatar.flashUntil + 2_400;
       avatar.shield.visible = player.spawnShield;
       avatar.shieldMaterial.opacity = player.spawnShield ? 0.82 : 0;
@@ -974,7 +1105,7 @@ export class GameRenderer {
 
   addTracer(origin: Vec3, direction: Vec3, classId: ClassId): void {
     const from = new THREE.Vector3(origin.x, origin.y, origin.z);
-    const wallDistance = ARENA_BLOCKS.reduce((nearest, box) => {
+    const wallDistance = this.mapDef.blocks.reduce((nearest, box) => {
       const distance = rayAabb(origin, direction, box);
       return distance === null ? nearest : Math.min(nearest, distance);
     }, Number.POSITIVE_INFINITY);
@@ -984,6 +1115,10 @@ export class GameRenderer {
       triggerman: "#f1b84f",
       hunter: "#d8fbff",
       runner: "#fff1a6",
+      vince: "#ffc46b",
+      detective: "#ffd98a",
+      commando: "#ffe2a8",
+      marksman: "#bdf3ff",
     };
     const duration = classId === "hunter" ? 260 : classId === "runner" ? 48 : 90;
     this.addTracerSegment(from, to, colors[classId], duration);
@@ -1011,6 +1146,10 @@ export class GameRenderer {
       triggerman: "#f1b84f",
       hunter: "#d8fbff",
       runner: "#fff1a6",
+      vince: "#ffc46b",
+      detective: "#ffd98a",
+      commando: "#ffe2a8",
+      marksman: "#bdf3ff",
     };
     this.addTracerSegment(
       new THREE.Vector3(origin.x, origin.y, origin.z),
@@ -1289,6 +1428,17 @@ export class GameRenderer {
       -0.38,
       0.38,
     );
+    // Weapon inspect (I key): smooth spin/tilt showing model + skin.
+    if (now < this.inspectUntil) {
+      const progress = clampNumber(1 - (this.inspectUntil - now) / 1400, 0, 1);
+      const envelope = Math.sin(progress * Math.PI);
+      this.viewModel.rotation.y = envelope * progress * Math.PI * 2;
+      this.viewModel.rotation.x += envelope * -0.35;
+      this.viewModel.position.x += envelope * 0.06;
+      this.viewModel.position.y += envelope * 0.05;
+    } else {
+      this.viewModel.rotation.y = 0;
+    }
   }
 
   private updateEffects(now: number, frame: number): void {
@@ -1476,10 +1626,11 @@ export class GameRenderer {
       crate: this.crateTexture,
       platform: this.platformTexture,
     };
+    const theme = this.mapDef.theme;
     const colors: Record<string, string> = {
-      floor: "#d8cfb9", wall: "#ded3bd", cover: "#d2c7b1", crate: "#ddc7a4", platform: "#d7cdb6",
+      floor: theme.floor, wall: theme.wall, cover: theme.cover, crate: theme.crate, platform: theme.platform,
     };
-    for (const block of ARENA_BLOCKS) {
+    for (const block of this.mapDef.blocks) {
       const materialKey = `map:${block.material}`;
       let material = this.materials.get(materialKey);
       if (!material) {
@@ -1510,11 +1661,13 @@ export class GameRenderer {
   private addWallTrim(): void {
     const trimMaterial = this.getStandardMaterial("wall-trim", "#e5d09d", 0.76);
     const bandMaterial = this.getStandardMaterial("wall-band", "#887858", 0.82);
+    const inner = this.mapDef.size / 2 - 1 - 0.015;
+    const len = this.mapDef.size - 2.2;
     const walls = [
-      { x: -46.985, z: 0, sx: 0.035, sz: 93.8 },
-      { x: 46.985, z: 0, sx: 0.035, sz: 93.8 },
-      { x: 0, z: -46.985, sx: 93.8, sz: 0.035 },
-      { x: 0, z: 46.985, sx: 93.8, sz: 0.035 },
+      { x: -inner, z: 0, sx: 0.035, sz: len },
+      { x: inner, z: 0, sx: 0.035, sz: len },
+      { x: 0, z: -inner, sx: len, sz: 0.035 },
+      { x: 0, z: inner, sx: len, sz: 0.035 },
     ];
     for (const wall of walls) {
       for (const y of [0.27, 15.78]) {
@@ -1532,13 +1685,15 @@ export class GameRenderer {
 
   private addMapDecals(): void {
     const floorPaint = this.getBasicMaterial("lane-paint", "#e4bf68", 0.42);
+    const laneLen = this.mapDef.size * 0.72;
     for (const x of [-34, -14, 14, 34]) {
-      const lane = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 68), floorPaint);
+      const lane = new THREE.Mesh(new THREE.PlaneGeometry(0.14, laneLen), floorPaint);
       lane.rotation.x = -Math.PI / 2;
       lane.position.set(x, 0.008, 0);
       this.scene.add(lane);
       this.worldRoots.push(lane);
     }
+    if (this.mapDef.id !== "outpost") return;
     const hazardMaterial = this.getBasicMaterial("hazard-paint", "#ffffff", 1, this.hazardTexture);
     for (const z of [-7.87, 7.87]) {
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(15.72, 0.22), hazardMaterial);
@@ -1562,7 +1717,7 @@ export class GameRenderer {
     const rungMat = this.getStandardMaterial("ladder-rung", "#cbd5d8", 0.28);
     rungMat.metalness = 0.8;
 
-    for (const zone of LADDER_ZONES) {
+    for (const zone of this.mapDef.ladders) {
       const group = new THREE.Group();
       const cx = (zone.min.x + zone.max.x) / 2;
       const cz = (zone.min.z + zone.max.z) / 2;
@@ -1598,7 +1753,7 @@ export class GameRenderer {
     outerRingMat.blending = THREE.AdditiveBlending;
     outerRingMat.depthWrite = false;
 
-    for (const [index, pad] of JUMP_PADS.entries()) {
+    for (const [index, pad] of this.mapDef.jumpPads.entries()) {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(pad.radius, pad.radius * 1.12, 0.14, 24), baseMat);
       base.position.set(pad.x, pad.y + 0.07, pad.z);
       const outer = new THREE.Mesh(new THREE.RingGeometry(pad.radius * 0.76, pad.radius * 0.96, 24), outerRingMat);
@@ -1695,6 +1850,7 @@ export class GameRenderer {
       this.turbines.push({ rotor, phase: index * 0.7, speed: index % 2 ? -0.00016 : 0.00016 });
     }
 
+    if (this.mapDef.id === "outpost") {
     const holoMaterial = this.getBasicMaterial("mid-holo-ring", "#76e9e3", 0.22);
     holoMaterial.blending = THREE.AdditiveBlending;
     holoMaterial.depthWrite = false;
@@ -1732,6 +1888,7 @@ export class GameRenderer {
           this.worldRoots.push(leaf);
         }
       }
+    }
     }
   }
 
@@ -2027,23 +2184,54 @@ export class GameRenderer {
       this.getStandardMaterial("skyline-b", "#858587", 1),
       this.getStandardMaterial("skyline-c", "#68777a", 1),
     ];
-    silhouettes.forEach((building, index) => {
-      const base = new THREE.Mesh(
-        new THREE.BoxGeometry(building.width, building.height, building.depth),
-        materials[index % materials.length]!,
-      );
-      base.position.set(building.x, building.height / 2 - 1, building.z);
-      this.scene.add(base);
-      this.worldRoots.push(base);
-      const cap = new THREE.Mesh(
-        new THREE.ConeGeometry(building.width * 0.68, 4 + index % 3, 4),
-        materials[(index + 1) % materials.length]!,
-      );
-      cap.position.set(building.x, building.height + 1, building.z);
-      cap.rotation.y = Math.PI / 4;
-      this.scene.add(cap);
-      this.worldRoots.push(cap);
+    // Batched into 3 InstancedMesh draws (one per material) for bases and caps.
+    const counts = [0, 0, 0];
+    for (let index = 0; index < silhouettes.length; index++) counts[index % materials.length]!++;
+    const baseMeshes = materials.map((material, slot) => {
+      const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(1, counts[slot]!));
+      mesh.count = counts[slot]!;
+      this.scene.add(mesh);
+      this.worldRoots.push(mesh);
+      return mesh;
     });
+    const capMeshes = materials.map((material, slot) => {
+      const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 4), material, Math.max(1, counts[slot]!));
+      mesh.count = counts[slot]!;
+      this.scene.add(mesh);
+      this.worldRoots.push(mesh);
+      return mesh;
+    });
+    const cursor = [0, 0, 0];
+    const matrix = new THREE.Matrix4();
+    const quaternion = new THREE.Quaternion();
+    const position = new THREE.Vector3();
+    const scale = new THREE.Vector3();
+    const yaw45 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4);
+    silhouettes.forEach((building, index) => {
+      const slot = index % materials.length;
+      const at = cursor[slot]!;
+      cursor[slot] = at + 1;
+      quaternion.identity();
+      position.set(building.x, building.height / 2 - 1, building.z);
+      scale.set(building.width, building.height, building.depth);
+      matrix.compose(position, quaternion, scale);
+      baseMeshes[slot]!.setMatrixAt(at, matrix);
+    });
+    // Caps use the next material slot; write them with correct per-slot indices.
+    const capCursor = [0, 0, 0];
+    silhouettes.forEach((building, index) => {
+      const slot = (index + 1) % materials.length;
+      const at = capCursor[slot]!;
+      capCursor[slot] = at + 1;
+      const capHeight = 4 + (index % 3);
+      position.set(building.x, building.height + 1, building.z);
+      scale.set(building.width * 0.68, capHeight, building.width * 0.68);
+      matrix.compose(position, yaw45, scale);
+      capMeshes[slot]!.setMatrixAt(at, matrix);
+    });
+    for (const mesh of [...baseMeshes, ...capMeshes]) {
+      mesh.instanceMatrix.needsUpdate = true;
+    }
     const ridgeMaterial = this.getStandardMaterial("distant-ridge", "#7e898b", 1);
     for (const [x, z, radius] of [[-93, -24, 17], [-70, 62, 20], [0, -103, 24], [78, -57, 22], [99, 21, 19], [35, 103, 26]]) {
       const hill = new THREE.Mesh(new THREE.ConeGeometry(radius, radius * 1.25, 6), ridgeMaterial);
@@ -2057,7 +2245,7 @@ export class GameRenderer {
   private createViewModel(): void {
     this.viewModel.position.set(0.18, -0.17, -0.55);
     this.camera.add(this.viewModel);
-    for (const classId of ["triggerman", "hunter", "runner"] as const) {
+    for (const classId of ["triggerman", "hunter", "runner", "vince", "detective", "commando", "marksman"] as const) {
       const group = this.makeFirstPersonWeapon(classId);
       this.viewModels.set(classId, group);
       this.viewModel.add(group);
@@ -2112,8 +2300,10 @@ export class GameRenderer {
   private makeFirstPersonWeapon(classId: ClassId): THREE.Group {
     const group = new THREE.Group();
     const dark = this.makeViewMaterial("#202a2a", 0.4, 0.3);
+    dark.userData.skinPart = "body";
     const metal = this.makeViewMaterial("#738080", 0.28, 0.72);
     const accent = this.makeViewMaterial(PALETTES[classId].accent, 0.5, 0.12);
+    accent.userData.skinPart = "accent";
     const sleeve = this.makeViewMaterial(PALETTES[classId].cloth, 0.84, 0);
     const hand = this.makeViewMaterial(PALETTES[classId].skin, 0.86, 0);
     const box = (material: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number): THREE.Mesh => {
@@ -2124,7 +2314,8 @@ export class GameRenderer {
     };
     box(sleeve, 0.19, 0.28, 0.48, 0.48, -0.31, 0.1).rotation.x = -0.18;
     box(hand, 0.14, 0.13, 0.18, 0.42, -0.25, -0.04);
-    box(dark, 0.19, 0.17, classId === "hunter" ? 0.82 : classId === "runner" ? 0.46 : 0.6, 0.08, -0.02, -0.19);
+    const bodyLen = WEAPONS[classId].viewModelScale;
+    box(dark, 0.19, 0.17, (classId === "hunter" ? 0.82 : classId === "runner" ? 0.46 : 0.6) * bodyLen, 0.08, -0.02, -0.19);
     if (classId === "triggerman") {
       box(metal, 0.055, 0.06, 0.54, 0.08, 0.03, -0.74);
       box(dark, 0.11, 0.31, 0.14, 0.08, -0.22, -0.24);
@@ -2146,6 +2337,49 @@ export class GameRenderer {
         group.add(ring);
       }
       box(dark, 0.12, 0.22, 0.16, 0.08, -0.2, 0.16);
+    } else if (classId === "vince") {
+      // Tactical shotgun: fat barrel, pump tube, heat shield ribs.
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.78, 10), metal);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0.08, 0.02, -0.62);
+      group.add(barrel);
+      box(metal, 0.09, 0.07, 0.34, 0.08, -0.045, -0.52);
+      box(accent, 0.13, 0.1, 0.2, 0.08, 0.13, -0.2);
+      box(dark, 0.13, 0.3, 0.16, 0.08, -0.22, -0.22);
+      box(dark, 0.12, 0.24, 0.15, 0.08, -0.18, 0.14);
+      for (let i = 0; i < 3; i++) box(metal, 0.1, 0.02, 0.05, 0.08, 0.085, -0.5 - i * 0.16);
+    } else if (classId === "detective") {
+      // Heavy revolver: short fat barrel, cylinder, wooden-style grip.
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 10), metal);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0.08, 0.04, -0.44);
+      group.add(barrel);
+      const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.16, 12), dark);
+      cylinder.rotation.z = Math.PI / 2;
+      cylinder.position.set(0.08, 0.0, -0.24);
+      group.add(cylinder);
+      box(accent, 0.12, 0.32, 0.13, 0.08, -0.22, -0.1).rotation.x = 0.35;
+      box(metal, 0.04, 0.09, 0.05, 0.08, 0.1, -0.6);
+      box(dark, 0.11, 0.14, 0.16, 0.08, -0.02, 0.16);
+    } else if (classId === "commando") {
+      // LMG: long barrel, big box magazine, carry handle.
+      box(metal, 0.06, 0.06, 0.8, 0.08, 0.03, -0.72);
+      box(dark, 0.13, 0.34, 0.3, 0.08, -0.24, -0.34);
+      box(accent, 0.14, 0.1, 0.24, 0.08, 0.14, -0.2);
+      box(dark, 0.05, 0.05, 0.5, 0.08, 0.2, -0.3);
+      box(dark, 0.12, 0.14, 0.2, 0.08, -0.02, 0.18);
+      box(metal, 0.14, 0.05, 0.1, 0.08, -0.1, -0.85);
+    } else if (classId === "marksman") {
+      // DMR: medium barrel, mid scope, angled grip.
+      box(metal, 0.05, 0.05, 0.72, 0.08, 0.03, -0.7);
+      box(dark, 0.12, 0.17, 0.5, 0.08, -0.02, -0.16);
+      const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.34, 10), dark);
+      scope.rotation.x = Math.PI / 2;
+      scope.position.set(0.08, 0.16, -0.3);
+      group.add(scope);
+      box(accent, 0.13, 0.09, 0.18, 0.08, 0.12, -0.14);
+      box(dark, 0.11, 0.28, 0.14, 0.08, -0.2, -0.2).rotation.x = 0.2;
+      box(dark, 0.12, 0.2, 0.16, 0.08, -0.16, 0.16);
     } else {
       box(metal, 0.055, 0.055, 0.45, 0.08, 0.035, -0.64);
       box(accent, 0.22, 0.07, 0.3, 0.08, 0.1, -0.27);
@@ -2171,9 +2405,11 @@ export class GameRenderer {
     const pants = new THREE.MeshStandardMaterial({ color: player.bot ? "#343b36" : "#353e43", roughness: 0.88 });
     const skin = new THREE.MeshStandardMaterial({ color: player.bot ? "#b59b7d" : palette.skin, roughness: 0.85 });
     const face = new THREE.MeshStandardMaterial({ map: faceTextureMap, color: "#ffffff", roughness: 0.9 });
-    const accent = new THREE.MeshStandardMaterial({ color: palette.accent, roughness: 0.72 });
+    const accent = new THREE.MeshStandardMaterial({
+      color: player.team === "red" ? "#e0483c" : player.team === "blue" ? "#3c8de0" : palette.accent, roughness: 0.72,
+    });
     const dark = new THREE.MeshStandardMaterial({ color: "#232d2d", roughness: 0.56, metalness: 0.15 });
-    const metal = new THREE.MeshStandardMaterial({ color: "#778381", roughness: 0.34, metalness: 0.65 });
+    const metal = new THREE.MeshStandardMaterial({ color: SKIN_PALETTES[player.skinId].body, roughness: 0.34, metalness: SKIN_PALETTES[player.skinId].metalness });
     const materials: THREE.Material[] = [jacket, pants, skin, face, accent, dark, metal];
     const standardMaterials = [jacket, pants, skin, face, accent, dark, metal];
     const addBox = (
@@ -2315,7 +2551,7 @@ export class GameRenderer {
     shield.visible = false;
     group.add(shield);
 
-    const nameMap = nameTexture(player.name);
+    const nameMap = nameTexture(player.name, player.team);
     const nameplateMaterial = new THREE.SpriteMaterial({ map: nameMap, transparent: true, depthWrite: false });
     materials.push(nameplateMaterial);
     const nameplate = new THREE.Sprite(nameplateMaterial);
@@ -2356,6 +2592,7 @@ export class GameRenderer {
       shieldMaterial: outlineMaterial, muzzle, muzzleMaterial, knifeSlashUntil: 0,
       weaponSlot: player.weaponSlot, weaponChangedAt: performance.now(),
       materials: uniqueMaterials, standardMaterials,
+      skinMetal: metal, skinAccent: accent, skinId: player.skinId, team: player.team,
       health: player.health, drawnHealth: Math.ceil(player.health), flashUntil: 0, muzzleUntil: 0,
       crouchBlend: player.crouching ? 1 : 0, deathStartedAt: player.alive ? 0 : performance.now(),
       wasAlive: player.alive, shieldFlashUntil: 0,
@@ -2404,15 +2641,16 @@ export class GameRenderer {
   }
 
   private spawnVoxelBurst(position: THREE.Vector3, color: string, count: number): void {
-    for (let index = 0; index < count; index++) {
+    const scaled = Math.max(1, Math.round(count * this.particleScale));
+    for (let index = 0; index < scaled; index++) {
       const chip = this.takeChip(position, color);
       if (!chip) continue;
-      const direction = new THREE.Vector3(
+      const direction = this.scratchVecB.set(
         Math.random() - 0.5,
         Math.random() * 0.9 + 0.15,
         Math.random() - 0.5,
       ).normalize();
-      chip.velocity.copy(direction.multiplyScalar(2 + Math.random() * 4));
+      chip.velocity.copy(direction).multiplyScalar(2 + Math.random() * 4);
       chip.expiresAt = performance.now() + 720 + Math.random() * 300;
     }
   }
@@ -2437,10 +2675,10 @@ export class GameRenderer {
     return chip;
   }
 
-  private nearestSurface(position: THREE.Vector3): (typeof ARENA_BLOCKS)[number] | undefined {
-    let nearest: (typeof ARENA_BLOCKS)[number] | undefined;
+  private nearestSurface(position: THREE.Vector3): MapDefinition["blocks"][number] | undefined {
+    let nearest: MapDefinition["blocks"][number] | undefined;
     let distance = Infinity;
-    for (const block of ARENA_BLOCKS) {
+    for (const block of this.mapDef.blocks) {
       const dx = Math.max(block.min.x - position.x, 0, position.x - block.max.x);
       const dy = Math.max(block.min.y - position.y, 0, position.y - block.max.y);
       const dz = Math.max(block.min.z - position.z, 0, position.z - block.max.z);
@@ -2562,7 +2800,7 @@ export class GameRenderer {
 
   private groundHeightAt(x: number, z: number, feetY: number): number {
     let highest = 0;
-    for (const block of ARENA_BLOCKS) {
+    for (const block of this.mapDef.blocks) {
       if (block.material === "floor" || block.material === "wall") continue;
       if (block.max.y > feetY + 0.12) continue;
       if (x >= block.min.x - 0.35 && x <= block.max.x + 0.35

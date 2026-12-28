@@ -1,10 +1,16 @@
 import { CLASS_ORDER } from "../shared/weapons";
-import { isValidRoomCode, type ClassId, type KillEvent, type MatchPhase, type PublicPlayer, type Vec3 } from "../shared/types";
+import { GAME_MODES, isValidRoomCode, MAP_IDS, SKIN_IDS, type AABB, type ClassId, type GameMode, type JumpPad, type KillEvent, type MapId, type MatchPhase, type PublicGrenade, type PublicPlayer, type SkinId, type TeamId, type Vec3 } from "../shared/types";
+import { MAPS } from "../shared/maps";
 import { WEAPONS } from "../shared/weapons";
 import type { ConnectionStatus } from "./network";
 import type { GameAudio } from "./audio";
 import { isTouchDevice, type TouchControlElements } from "./input";
-import { DEFAULT_SETTINGS, nextTimeOfDay, type PlayerSettings, type TimeOfDay } from "./settings";
+import { DEFAULT_SETTINGS, nextTimeOfDay, type GraphicsQuality, type PlayerSettings, type TimeOfDay } from "./settings";
+
+const SKIN_LABELS: Record<SkinId, string> = {
+  tactical: "Tactical", carbon: "Carbon Cyan", solar: "Solar Gold", crimson: "Crimson Ops", arctic: "Arctic",
+};
+const MODE_LABELS: Record<GameMode, string> = { FFA: "Free-For-All", TDM: "Team Deathmatch", GUNGAME: "Gun Game" };
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -64,6 +70,11 @@ export class GameHud {
   private readonly podiumList = element("div", "podium-list");
   private readonly podiumScoreboard = element("div", "podium-scoreboard");
   private readonly podiumBody = element("tbody");
+  private readonly podiumMeta = element("p", "podium-meta");
+  private readonly voteHost = element("div", "vote-host");
+  private readonly minimapCanvas = element("canvas", "minimap-canvas");
+  private readonly minimapWrap = element("div", "minimap-wrap");
+  private readonly modeLabel = element("span", "leader-pill mode-pill", "FFA");
   private readonly deathTitle = element("strong", "death-title", "ELIMINATED");
   private readonly deathKiller = element("p", "death-killer");
   private readonly deathProgress = element("span", "death-progress-fill");
@@ -112,12 +123,34 @@ export class GameHud {
   private currentPlayers: PublicPlayer[] = [];
   private paused = false;
   private touchControlsActive = false;
+  private minimapBlocks: AABB[] = [];
+  private minimapSize = 120;
+  private minimapPads: JumpPad[] = [];
+  private minimapGrenades: PublicGrenade[] = [];
+  private localPose: { x: number; z: number; yaw: number } | null = null;
+  private readonly firingBlips = new Map<string, number>();
+  private lastMinimapDrawAt = 0;
+  private lastFrameAt = 0;
+  private frameMs = 16;
+  private podiumMaps: MapId[] = [...MAP_IDS];
+  private podiumWinnerTeam: TeamId | null = null;
+  private podiumWinnerId: string | null = null;
+  private podiumMode: GameMode = "FFA";
+  private mapVotes: Partial<Record<MapId, number>> = {};
+  private roomMapSelect: HTMLSelectElement | null = null;
+  private roomModeSelect: HTMLSelectElement | null = null;
+  private graphicsSelect: HTMLSelectElement | null = null;
+  private skinSelect: HTMLSelectElement | null = null;
+  private telemetryToggle: HTMLButtonElement | null = null;
+  private crosshairDotToggle: HTMLButtonElement | null = null;
+  private crosshairDynamicToggle: HTMLButtonElement | null = null;
+  private crosshairDotEl: HTMLSpanElement | null = null;
 
   constructor(
     root: HTMLElement,
     private readonly audio: GameAudio,
     private readonly callbacks: {
-      play: (name: string, classId: ClassId, roomCode: string | null) => void;
+      play: (name: string, classId: ClassId, roomCode: string | null, mapId: MapId, mode: GameMode) => void;
       reconnect: () => void;
       resume: () => void;
       classSelect: (index: number) => void;
@@ -128,6 +161,7 @@ export class GameHud {
       toggleMic: () => void;
       toggleSpeaker: () => void;
       unlockVoice: () => void;
+      voteMap: (mapId: MapId) => void;
     },
     initialSettings: PlayerSettings = DEFAULT_SETTINGS,
   ) {
@@ -299,6 +333,134 @@ export class GameHud {
     }
   }
 
+  setMapData(blocks: AABB[], size: number, jumpPads: JumpPad[]): void {
+    this.minimapBlocks = blocks;
+    this.minimapSize = size;
+    this.minimapPads = jumpPads;
+    this.lastMinimapDrawAt = 0;
+  }
+
+  setMode(mode: GameMode): void {
+    this.modeLabel.textContent = MODE_LABELS[mode].toUpperCase();
+  }
+
+  setMinimapGrenades(grenades: PublicGrenade[]): void {
+    this.minimapGrenades = grenades;
+  }
+
+  setLocalPose(x: number, z: number, yaw: number): void {
+    this.localPose = { x, z, yaw };
+  }
+
+  noteFiring(playerId: string): void {
+    this.firingBlips.set(playerId, performance.now() + 1_500);
+  }
+
+  setPodiumInfo(maps: MapId[], winnerTeam: TeamId | null, winnerId: string | null, mode: GameMode): void {
+    this.podiumMaps = maps;
+    this.podiumWinnerTeam = winnerTeam;
+    this.podiumWinnerId = winnerId;
+    this.podiumMode = mode;
+    this.mapVotes = {};
+    this.lastPodiumSecond = -1;
+  }
+
+  setMapVotes(votes: Partial<Record<MapId, number>>): void {
+    this.mapVotes = votes;
+    this.lastPodiumSecond = -1;
+  }
+
+  private drawMinimap(players: PublicPlayer[]): void {
+    const canvas = this.minimapCanvas;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || !this.localPose) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    const scale = w / this.minimapSize;
+    const cx = w / 2;
+    const cy = h / 2;
+    const toMap = (x: number, z: number): [number, number] => [
+      cx + (x - this.localPose!.x) * scale,
+      cy + (z - this.localPose!.z) * scale,
+    ];
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "rgba(10, 16, 20, 0.85)";
+    ctx.fillRect(0, 0, w, h);
+    // Walls / platforms from the active map's AABB solids.
+    ctx.fillStyle = "rgba(190, 205, 200, 0.55)";
+    for (const block of this.minimapBlocks) {
+      if (block.max.y <= 0.2 && block.material === "floor") continue;
+      const [x1, y1] = toMap(block.min.x, block.min.z);
+      const [x2, y2] = toMap(block.max.x, block.max.z);
+      if (x2 < -10 || y2 < -10 || x1 > w + 10 || y1 > h + 10) continue;
+      ctx.fillRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
+    }
+    // Jump pads: cyan rings.
+    ctx.strokeStyle = "#39f5e6";
+    ctx.lineWidth = 1.6;
+    for (const pad of this.minimapPads) {
+      const [x, y] = toMap(pad.x, pad.z);
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(3, pad.radius * scale), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Active grenades: blinking red rings.
+    const blink = Math.floor(performance.now() / 180) % 2 === 0;
+    ctx.strokeStyle = blink ? "#ff4d4d" : "rgba(255,77,77,0.35)";
+    for (const g of this.minimapGrenades) {
+      const [x, y] = toMap(g.position.x, g.position.z);
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const now = performance.now();
+    for (const player of players) {
+      if (player.id === this.localId || !player.alive) continue;
+      const [x, y] = toMap(player.position.x, player.position.z);
+      if (x < -8 || y < -8 || x > w + 8 || y > h + 8) continue;
+      const blipUntil = this.firingBlips.get(player.id) ?? 0;
+      if (player.team) {
+        // TDM teammates always shown; enemies only as brief firing blips.
+        if (player.team === players.find((p) => p.id === this.localId)?.team) {
+          ctx.fillStyle = "#4da3ff";
+          ctx.beginPath();
+          ctx.arc(x, y, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (now < blipUntil) {
+          ctx.fillStyle = `rgba(255,80,80,${Math.max(0.25, (blipUntil - now) / 1_500)})`;
+          ctx.beginPath();
+          ctx.arc(x, y, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (now < blipUntil) {
+        ctx.fillStyle = `rgba(255,80,80,${Math.max(0.25, (blipUntil - now) / 1_500)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Facing cone + self marker.
+    const yaw = this.localPose.yaw;
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const angle = Math.atan2(fz, fx);
+    ctx.fillStyle = "rgba(120, 230, 255, 0.35)";
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, 26, angle - 0.42, angle + 0.42);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(120,230,255,0.9)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 30, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   showDamage(source: Vec3): void {
     const local = this.currentPlayers.find((player) => player.id === this.localId);
     if (!local) return;
@@ -347,10 +509,18 @@ export class GameHud {
       if (event.airOrSlide) toast.append(element("span", "kill-bonus", "+25 AIR / SLIDE"));
       this.gameHud.append(toast);
       window.setTimeout(() => toast.remove(), 1_450);
-      const label = event.multiKill >= 4 ? "RAMPAGE" : event.multiKill === 3 ? "TRIPLE KILL"
-        : event.multiKill === 2 ? "DOUBLE KILL" : "";
-      if (label) {
+      const labels: string[] = [];
+      if (event.multiKill >= 6) labels.push("UNSTOPPABLE");
+      else if (event.multiKill === 5) labels.push("RAMPAGE");
+      else if (event.multiKill === 4) labels.push("QUAD KILL");
+      else if (event.multiKill === 3) labels.push("TRIPLE KILL");
+      else if (event.multiKill === 2) labels.push("DOUBLE KILL");
+      if (event.noScope) labels.push("NO-SCOPE");
+      else if (event.distance > 45) labels.push("LONGSHOT");
+      if (event.airOrSlide) labels.push(event.weapon === "[KNIFE]" ? "SLIDE KILL" : "AIRSHOT");
+      for (const [i, label] of labels.entries()) {
         const banner = element("div", "multi-kill-banner", label);
+        banner.style.marginTop = `${i * 46}px`;
         this.gameHud.append(banner);
         window.setTimeout(() => banner.remove(), 1_100);
       }
@@ -422,7 +592,14 @@ export class GameHud {
     this.touchControlsActive = this.touchMode && this.connectedOnce && phase === "PLAYING"
       && Boolean(local?.alive) && !this.paused;
     this.touchRoot?.classList.toggle("hidden", !this.touchControlsActive);
-    this.fpsPing.textContent = `FPS ${Math.round(fps)} · PING ${local?.ping ?? "--"} MS`;
+    const frameNow = performance.now();
+    if (this.lastFrameAt > 0) {
+      const delta = frameNow - this.lastFrameAt;
+      if (delta > 0 && delta < 250) this.frameMs = this.frameMs * 0.85 + delta * 0.15;
+    }
+    this.lastFrameAt = frameNow;
+    this.fpsPing.classList.toggle("hidden", !this.settings.telemetry);
+    this.fpsPing.textContent = `FPS ${Math.round(fps)} · ${this.frameMs.toFixed(1)} MS · PING ${local?.ping ?? "--"}`;
     if (!local) return this.touchControlsActive;
     this.healthValue.textContent = String(Math.ceil(local.health));
     this.healthFill.style.width = `${Math.max(0, local.health / local.maxHealth) * 100}%`;
@@ -476,8 +653,13 @@ export class GameHud {
     this.gameHud.classList.toggle("sniper-ads", scoped);
     this.scopeOverlay.classList.toggle("hidden", !scoped);
     const speed = Math.hypot(local.velocity.x, local.velocity.z);
-    this.crosshair.style.setProperty("--spread", `${5 + Math.min(speed * 0.6, 10)}px`);
+    const spreadExpand = this.settings.crosshairDynamic ? Math.min(speed * 0.6, 10) : 0;
+    this.crosshair.style.setProperty("--spread", `${this.settings.crosshairGap + spreadExpand}px`);
     if (performance.now() - this.lastKillAt > 200) this.hitmarker.classList.remove("visible");
+    if (frameNow - this.lastMinimapDrawAt >= 100) {
+      this.lastMinimapDrawAt = frameNow;
+      this.drawMinimap(players);
+    }
     return this.touchControlsActive;
   }
 
@@ -563,6 +745,28 @@ export class GameHud {
     }
     roomControls.append(this.roomFeedback);
     fields.append(roomLabel, roomControls);
+    // Private-room map + mode selector (used when a room code is present).
+    const roomPrefs = element("div", "room-prefs");
+    const mapLabel = element("label", "field-label", "PRIVATE MAP");
+    this.roomMapSelect = element("select", "setting-select room-pref-select");
+    for (const mapId of MAP_IDS) {
+      const option = element("option", "", MAPS[mapId].name);
+      option.value = mapId;
+      this.roomMapSelect.append(option);
+    }
+    this.roomMapSelect.value = "outpost";
+    mapLabel.append(this.roomMapSelect);
+    const modePickLabel = element("label", "field-label", "PRIVATE MODE");
+    this.roomModeSelect = element("select", "setting-select room-pref-select");
+    for (const mode of GAME_MODES) {
+      const option = element("option", "", MODE_LABELS[mode]);
+      option.value = mode;
+      this.roomModeSelect.append(option);
+    }
+    this.roomModeSelect.value = "FFA";
+    modePickLabel.append(this.roomModeSelect);
+    roomPrefs.append(mapLabel, modePickLabel);
+    fields.append(roomPrefs);
     const cards = element("div", "class-cards");
     for (const classId of CLASS_ORDER) {
       const weapon = WEAPONS[classId];
@@ -603,7 +807,11 @@ export class GameHud {
         this.roomFeedback.classList.add("room-feedback-error");
         return;
       }
-      this.callbacks.play(name, this.selectedClass, rawRoomCode || null);
+      this.callbacks.play(
+        name, this.selectedClass, rawRoomCode || null,
+        (this.roomMapSelect?.value as MapId | undefined) ?? "outpost",
+        (this.roomModeSelect?.value as GameMode | undefined) ?? "FFA",
+      );
     });
     const playArea = element("div", "play-area");
     this.playButton.append(element("span", "play-arrow", "↗"));
@@ -620,7 +828,11 @@ export class GameHud {
     this.gameHud.classList.add("hidden");
     const top = element("div", "hud-top");
     const match = element("div", "match-pill");
-    match.append(element("span", "eyebrow", "FREE FOR ALL"), this.timer, this.leader);
+    match.append(element("span", "eyebrow", "FREE FOR ALL"), this.timer, this.leader, this.modeLabel);
+    this.minimapCanvas.width = 150;
+    this.minimapCanvas.height = 150;
+    this.minimapWrap.setAttribute("aria-label", "Tactical minimap");
+    this.minimapWrap.append(this.minimapCanvas);
     const right = element("div", "hud-top-right");
     this.roomBadge.type = "button";
     this.roomBadge.addEventListener("click", () => {
@@ -654,6 +866,8 @@ export class GameHud {
     top.append(match, right);
     const crosshairShell = element("div", "crosshair-shell");
     for (let index = 0; index < 4; index++) crosshairShell.append(element("i", `crosshair-tick tick-${index}`));
+    this.crosshairDotEl = element("span", "crosshair-dot");
+    crosshairShell.append(this.crosshairDotEl);
     this.crosshair.append(crosshairShell);
     const bottomLeft = element("div", "hud-bottom-left");
     const health = element("div", "health-panel");
@@ -676,7 +890,7 @@ export class GameHud {
     this.hitmarker.append(hitmarker);
     const scopeCrosshair = element("span", "scope-reticle");
     this.scopeOverlay.append(scopeCrosshair);
-    this.gameHud.append(top, this.privateWaitingBanner, this.crosshair, this.hitmarker, this.damageArc, this.damageVignette,
+    this.gameHud.append(top, this.minimapWrap, this.privateWaitingBanner, this.crosshair, this.hitmarker, this.damageArc, this.damageVignette,
       bottomLeft, bottomRight, this.scopeOverlay);
   }
 
@@ -686,7 +900,7 @@ export class GameHud {
     const table = element("table", "score-table");
     const head = element("thead");
     const headerRow = element("tr");
-    for (const label of ["#", "PLAYER", "SCORE", "K", "D", "HS", "PING"]) {
+    for (const label of ["#", "PLAYER", "WEAPON", "SCORE", "K", "D", "HS", "ACC%", "PING"]) {
       headerRow.append(element("th", "", label));
     }
     head.append(headerRow);
@@ -709,16 +923,18 @@ export class GameHud {
     const table = element("table", "score-table podium-score-table");
     const head = element("thead");
     const row = element("tr");
-    for (const label of ["#", "PLAYER", "SCORE", "K", "D", "HS"]) row.append(element("th", "", label));
+    for (const label of ["#", "PLAYER", "WEAPON", "SCORE", "K", "D", "HS", "ACC%"]) row.append(element("th", "", label));
     head.append(row);
     table.append(head, this.podiumBody);
     this.podiumScoreboard.append(table);
     this.podiumOverlay.append(
       element("span", "eyebrow", "ROUND COMPLETE"),
       element("h2", "podium-title", "TOP OPERATORS"),
+      this.podiumMeta,
       this.podiumList,
+      this.voteHost,
       this.podiumScoreboard,
-      element("p", "podium-countdown", "NEXT ROUND IN 10"),
+      element("p", "podium-countdown", "NEXT ROUND IN 12"),
     );
   }
 
@@ -773,7 +989,8 @@ export class GameHud {
     panel.append(heading);
 
     const sliders: {
-      key: "lookSensitivity" | "adsSensitivity" | "fireDragSensitivity" | "fov" | "masterVolume";
+      key: "lookSensitivity" | "adsSensitivity" | "fireDragSensitivity" | "fov" | "masterVolume"
+        | "crosshairSize" | "crosshairThickness" | "crosshairGap";
       label: string;
       min: number;
       max: number;
@@ -785,6 +1002,9 @@ export class GameHud {
       { key: "fireDragSensitivity", label: "MOBILE FIRE-DRAG SENSITIVITY", min: 0.2, max: 3, step: 0.1, suffix: "×" },
       { key: "fov", label: "FIELD OF VIEW", min: 70, max: 105, step: 1, suffix: "°" },
       { key: "masterVolume", label: "MASTER VOLUME", min: 0, max: 100, step: 1, suffix: "%" },
+      { key: "crosshairSize", label: "CROSSHAIR SIZE", min: 4, max: 14, step: 1, suffix: "px" },
+      { key: "crosshairThickness", label: "CROSSHAIR THICKNESS", min: 1, max: 4, step: 1, suffix: "px" },
+      { key: "crosshairGap", label: "CROSSHAIR GAP", min: 0, max: 10, step: 1, suffix: "px" },
     ];
     for (const slider of sliders) {
       const row = element("label", "setting-row");
@@ -814,7 +1034,17 @@ export class GameHud {
       {
         key: "crosshairColor" as const,
         label: "CROSSHAIR COLOR",
-        options: [["cyan", "Cyan"], ["green", "Green"], ["white", "White"], ["red", "Red"], ["gold", "Gold"]],
+        options: [["cyan", "Cyan"], ["green", "Green"], ["white", "White"], ["red", "Red"], ["gold", "Gold"], ["magenta", "Magenta"]],
+      },
+      {
+        key: "graphicsQuality" as const,
+        label: "GRAPHICS QUALITY",
+        options: [["ultra", "Ultra"], ["balanced", "Balanced"], ["performance", "Performance"]],
+      },
+      {
+        key: "skinId" as const,
+        label: "WEAPON SKIN",
+        options: SKIN_IDS.map((id) => [id, SKIN_LABELS[id]] as [string, string]),
       },
     ];
     for (const selectSetting of selects) {
@@ -827,9 +1057,15 @@ export class GameHud {
         select.append(option);
       }
       select.value = String(this.settings[selectSetting.key]);
+      if (selectSetting.key === "graphicsQuality") this.graphicsSelect = select;
+      if (selectSetting.key === "skinId") this.skinSelect = select;
       select.addEventListener("change", () => {
         if (selectSetting.key === "timeOfDay") {
           this.updateSettings({ timeOfDay: select.value as TimeOfDay });
+        } else if (selectSetting.key === "graphicsQuality") {
+          this.updateSettings({ graphicsQuality: select.value as GraphicsQuality });
+        } else if (selectSetting.key === "skinId") {
+          this.updateSettings({ skinId: select.value as SkinId });
         } else {
           this.updateSettings({ crosshairColor: select.value as PlayerSettings["crosshairColor"] });
         }
@@ -854,6 +1090,28 @@ export class GameHud {
     });
     aimAssistRow.append(aimAssist);
     panel.append(aimAssistRow);
+    const makeToggleRow = (
+      label: string, get: () => boolean, flip: () => void,
+    ): HTMLButtonElement => {
+      const row = element("div", "setting-toggle-row");
+      row.append(element("span", "setting-label", label));
+      const button = element("button", "setting-toggle", get() ? "ON" : "OFF");
+      button.type = "button";
+      button.addEventListener("click", () => {
+        flip();
+        button.textContent = get() ? "ON" : "OFF";
+        button.setAttribute("aria-pressed", String(get()));
+      });
+      row.append(button);
+      panel.append(row);
+      return button;
+    };
+    this.telemetryToggle = makeToggleRow("TELEMETRY PILL (FPS / FT / PING)",
+      () => this.settings.telemetry, () => this.updateSettings({ telemetry: !this.settings.telemetry }));
+    this.crosshairDotToggle = makeToggleRow("CROSSHAIR CENTER DOT",
+      () => this.settings.crosshairDot, () => this.updateSettings({ crosshairDot: !this.settings.crosshairDot }));
+    this.crosshairDynamicToggle = makeToggleRow("CROSSHAIR DYNAMIC SPREAD",
+      () => this.settings.crosshairDynamic, () => this.updateSettings({ crosshairDynamic: !this.settings.crosshairDynamic }));
 
     const actions = element("div", "settings-actions");
     const reset = element("button", "settings-reset", "RESET TO DEFAULT");
@@ -912,14 +1170,26 @@ export class GameHud {
       const value = this.settings[key];
       output.textContent = key === "lookSensitivity" || key === "adsSensitivity" || key === "fireDragSensitivity"
         ? `${Number(value).toFixed(2)}×`
-        : key === "fov" ? `${value}°` : `${value}%`;
+        : key === "fov" ? `${value}°`
+          : key === "masterVolume" ? `${value}%`
+            : `${value}px`;
     }
     const sliders = this.settingsOverlay.querySelectorAll<HTMLInputElement>(".setting-slider");
-    const keys = ["lookSensitivity", "adsSensitivity", "fireDragSensitivity", "fov", "masterVolume"] as const;
+    const keys = ["lookSensitivity", "adsSensitivity", "fireDragSensitivity", "fov", "masterVolume",
+      "crosshairSize", "crosshairThickness", "crosshairGap"] as const;
     sliders.forEach((slider, index) => { slider.value = String(this.settings[keys[index]!]); });
     const selectors = this.settingsOverlay.querySelectorAll<HTMLSelectElement>(".setting-select");
     selectors[0]!.value = this.settings.timeOfDay;
     selectors[1]!.value = this.settings.crosshairColor;
+    if (this.graphicsSelect) this.graphicsSelect.value = this.settings.graphicsQuality;
+    if (this.skinSelect) this.skinSelect.value = this.settings.skinId;
+    if (this.telemetryToggle) this.telemetryToggle.textContent = this.settings.telemetry ? "ON" : "OFF";
+    if (this.crosshairDotToggle) this.crosshairDotToggle.textContent = this.settings.crosshairDot ? "ON" : "OFF";
+    if (this.crosshairDynamicToggle) this.crosshairDynamicToggle.textContent = this.settings.crosshairDynamic ? "ON" : "OFF";
+    // Live crosshair customizer variables.
+    this.crosshair.style.setProperty("--ch-size", `${this.settings.crosshairSize}px`);
+    this.crosshair.style.setProperty("--ch-thick", `${this.settings.crosshairThickness}px`);
+    if (this.crosshairDotEl) this.crosshairDotEl.classList.toggle("hidden", !this.settings.crosshairDot);
     const mutedLabel = this.settings.muted ? "SOUND OFF" : "SOUND ON";
     // Stored reference: ".setting-toggle" also matches the aim-assist toggle.
     if (this.settingsMuteButton) this.settingsMuteButton.textContent = mutedLabel;
@@ -936,13 +1206,23 @@ export class GameHud {
     document.documentElement.dataset.crosshair = this.settings.crosshairColor;
   }
 
+  private accuracy(player: PublicPlayer): string {
+    if (player.shotsFired <= 0) return "--%";
+    return `${Math.round((player.shotsHit / player.shotsFired) * 100)}%`;
+  }
+
+  private weaponLabel(player: PublicPlayer): string {
+    return player.weaponSlot === "knife" ? "KNIFE" : WEAPONS[player.classId].weaponName;
+  }
+
   private renderScoreboard(players: PublicPlayer[]): void {
     const sorted = [...players].sort((a, b) => b.score - a.score);
     this.scoreboardBody.replaceChildren();
     for (const [index, player] of sorted.entries()) {
       const row = element("tr", player.id === this.localId ? "local-score-row" : "");
-      const values = [String(index + 1), player.name, String(player.score), String(player.kills),
-        String(player.deaths), String(player.headshots), String(player.ping)];
+      const displayName = player.team ? `${player.name} [${player.team.toUpperCase()}]` : player.name;
+      const values = [String(index + 1), displayName, this.weaponLabel(player), String(player.score), String(player.kills),
+        String(player.deaths), String(player.headshots), this.accuracy(player), String(player.ping)];
       for (const [column, value] of values.entries()) {
         const cell = element(column === 1 ? "th" : "td", "", value);
         if (column === 1 && (this.speakingIds.has(player.id) || player.speaking)) {
@@ -961,21 +1241,48 @@ export class GameHud {
     if (second !== this.lastPodiumSecond) {
       this.lastPodiumSecond = second;
       this.podiumList.replaceChildren();
-      const sorted = [...players].sort((a, b) => b.score - a.score);
+      const sorted = [...players].sort((a, b) => b.score - a.score || b.kills - a.kills);
+      const mvp = sorted[0];
       for (const [index, player] of sorted.slice(0, 3).entries()) {
         const card = element("div", `podium-card podium-${index + 1}`);
         card.append(
           element("span", "podium-rank", `0${index + 1}`),
-          element("strong", "podium-player", player.name),
-          element("span", "podium-score", `${player.score} PTS · ${player.kills} KILLS`),
+          element("strong", "podium-player", index === 0 ? `★ MVP · ${player.name}` : player.name),
+          element("span", "podium-score", `${player.score} PTS · ${player.kills} KILLS · ${this.accuracy(player)} ACC`),
         );
         this.podiumList.append(card);
       }
+      // Match meta: winning team (TDM), mode, and the local player's line.
+      const local = players.find((p) => p.id === this.localId);
+      const teamLine = this.podiumMode === "TDM" && this.podiumWinnerTeam
+        ? `${this.podiumWinnerTeam.toUpperCase()} TEAM WINS · `
+        : this.podiumMode === "TDM" ? "TEAM DRAW · " : "";
+      const winner = this.podiumWinnerId ? players.find((p) => p.id === this.podiumWinnerId) : undefined;
+      this.podiumMeta.textContent = mvp
+        ? `${teamLine}${MODE_LABELS[this.podiumMode].toUpperCase()} · MVP ${mvp.name}`
+          + (winner && this.podiumMode !== "TDM" ? ` · Winner ${winner.name}` : "")
+          + (local ? ` · You: ${local.score} PTS · ${local.kills}K/${local.deaths}D · ${this.accuracy(local)} ACC` : "")
+        : "";
+      // Next-map vote cards with live counts.
+      this.voteHost.replaceChildren();
+      this.voteHost.append(element("span", "vote-title", "VOTE NEXT MAP"));
+      const voteRow = element("div", "vote-row");
+      for (const mapId of this.podiumMaps) {
+        const count = this.mapVotes[mapId] ?? 0;
+        const button = element("button", "vote-card", `${MAPS[mapId].name} · Vote: ${count}`);
+        button.type = "button";
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.callbacks.voteMap(mapId);
+        });
+        voteRow.append(button);
+      }
+      this.voteHost.append(voteRow);
       this.podiumBody.replaceChildren();
       sorted.forEach((player, index) => {
         const row = element("tr", player.id === this.localId ? "local-score-row" : "");
-        const values = [String(index + 1), player.name, String(player.score), String(player.kills),
-          String(player.deaths), String(player.headshots)];
+        const values = [String(index + 1), player.name, this.weaponLabel(player), String(player.score), String(player.kills),
+          String(player.deaths), String(player.headshots), this.accuracy(player)];
         for (const [column, value] of values.entries()) {
           row.append(element(column === 1 ? "th" : "td", "", value));
         }

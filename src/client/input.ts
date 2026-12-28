@@ -70,6 +70,7 @@ export class InputController {
       throwGrenade: () => void;
       toggleVoice: () => void;
       toggleSpeaker: () => void;
+      inspect: () => void;
     },
     touchElements: TouchControlElements | null = null,
   ) {
@@ -224,6 +225,11 @@ export class InputController {
     if (!event.repeat && event.code === "KeyB") {
       event.preventDefault();
       this.callbacks.toggleSpeaker();
+      return;
+    }
+    if (!event.repeat && event.code === "KeyI") {
+      event.preventDefault();
+      this.callbacks.inspect();
       return;
     }
     if (!this.locked) return;

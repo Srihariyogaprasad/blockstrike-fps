@@ -1,5 +1,6 @@
-import { stepPlayerPhysics } from "../shared/physics";
-import { clamp, isValidRoomCode, MAX_VOICE_PCM_BASE64, type ClassId, type InputPacket, type PhysicsState, type PublicGrenade, type PublicPlayer, type ServerMessage, type Vec3, type WeaponSlot } from "../shared/types";
+import { stepPlayerPhysics, type PhysicsWorld } from "../shared/physics";
+import { getMap } from "../shared/maps";
+import { clamp, GAME_MODES, isValidRoomCode, MAP_IDS, MAX_VOICE_PCM_BASE64, SKIN_IDS, type ClassId, type GameMode, type InputPacket, type MapId, type PhysicsState, type PublicGrenade, type PublicPlayer, type ServerMessage, type SkinId, type Vec3, type WeaponSlot } from "../shared/types";
 import type { InputSnapshot } from "./input";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
@@ -19,7 +20,20 @@ function isVec3(value: unknown): value is Vec3 {
 }
 
 function isClassId(value: unknown): value is ClassId {
-  return value === "triggerman" || value === "hunter" || value === "runner";
+  return value === "triggerman" || value === "hunter" || value === "runner"
+    || value === "vince" || value === "detective" || value === "commando" || value === "marksman";
+}
+
+function isMapId(value: unknown): value is MapId {
+  return MAP_IDS.includes(value as MapId);
+}
+
+function isGameMode(value: unknown): value is GameMode {
+  return GAME_MODES.includes(value as GameMode);
+}
+
+function isSkinId(value: unknown): value is SkinId {
+  return SKIN_IDS.includes(value as SkinId);
 }
 
 function isWeaponSlot(value: unknown): value is WeaponSlot {
@@ -29,13 +43,16 @@ function isWeaponSlot(value: unknown): value is WeaponSlot {
 function isPublicPlayer(value: unknown): value is PublicPlayer {
   if (!isRecord(value)) return false;
   const numberFields = ["yaw", "pitch", "health", "maxHealth", "score", "kills", "deaths",
-    "headshots", "streak", "ammo", "reloadProgress", "grenades", "grenadeRechargeProgress", "deadUntil", "ping"];
+    "headshots", "streak", "ammo", "reloadProgress", "grenades", "grenadeRechargeProgress", "deadUntil", "ping",
+    "gunTier", "shotsFired", "shotsHit"];
   const booleanFields = ["reloading", "alive", "onGround", "crouching", "isSliding", "spawnShield", "bot", "speaking"];
   return typeof value.id === "string" && typeof value.name === "string" && value.name.length <= 64
     && isClassId(value.classId) && isVec3(value.position) && isVec3(value.velocity)
     && isWeaponSlot(value.weaponSlot)
     && numberFields.every((field) => isFiniteNumber(value[field]))
     && booleanFields.every((field) => typeof value[field] === "boolean")
+    && (value.team === null || value.team === "red" || value.team === "blue")
+    && isSkinId(value.skinId)
     && typeof value.lastKiller === "string" && typeof value.lastWeapon === "string";
 }
 
@@ -61,12 +78,13 @@ function isServerMessage(value: unknown): value is ServerMessage {
         && (value.roomCode === null || isValidRoomCode(value.roomCode))
         && isPlayerList(value.players) && isGrenadeList(value.grenades)
         && (value.phase === "PLAYING" || value.phase === "ENDED")
-        && isFiniteNumber(value.timeLeft) && isFiniteNumber(value.serverTime);
+        && isFiniteNumber(value.timeLeft) && isFiniteNumber(value.serverTime)
+        && isMapId(value.mapId) && isGameMode(value.mode);
     case "snapshot":
       return isPlayerList(value.players) && isGrenadeList(value.grenades)
         && (value.phase === "PLAYING" || value.phase === "ENDED")
         && isFiniteNumber(value.timeLeft) && Number.isSafeInteger(value.lastProcessedSeq)
-        && isFiniteNumber(value.serverTime);
+        && isFiniteNumber(value.serverTime) && isMapId(value.mapId) && isGameMode(value.mode);
     case "playerJoined":
       return isPublicPlayer(value.player);
     case "playerLeft":
@@ -99,11 +117,20 @@ function isServerMessage(value: unknown): value is ServerMessage {
         && typeof value.event.victim === "string" && typeof value.event.weapon === "string"
         && typeof value.event.headshot === "boolean" && isFiniteNumber(value.event.multiKill)
         && isFiniteNumber(value.event.streak) && isFiniteNumber(value.event.scoreAward)
-        && typeof value.event.airOrSlide === "boolean";
+        && typeof value.event.airOrSlide === "boolean"
+        && isFiniteNumber(value.event.distance) && typeof value.event.noScope === "boolean";
     case "matchEnd":
-      return isPlayerList(value.podium) && isFiniteNumber(value.timeLeft);
+      return isPlayerList(value.podium) && isFiniteNumber(value.timeLeft)
+        && Array.isArray(value.maps) && value.maps.length >= 1 && value.maps.length <= 3
+        && value.maps.every(isMapId)
+        && (value.winnerTeam === null || value.winnerTeam === "red" || value.winnerTeam === "blue")
+        && (value.winnerId === null || typeof value.winnerId === "string")
+        && isGameMode(value.mode);
     case "matchStart":
-      return isFiniteNumber(value.timeLeft);
+      return isFiniteNumber(value.timeLeft) && isMapId(value.mapId) && isGameMode(value.mode);
+    case "mapVotes":
+      return isRecord(value.votes)
+        && Object.entries(value.votes).every(([k, v]) => MAP_IDS.includes(k as MapId) && Number.isSafeInteger(v) && (v as number) >= 0);
     case "ping":
       return Number.isSafeInteger(value.id) && isFiniteNumber(value.serverTime);
     case "pong":
@@ -158,6 +185,28 @@ export class NetworkClient {
   private serverTimeOffset = 0;
   private hasServerTimeOffset = false;
   private jumpPadTriggeredAt = 0;
+  private mapId: MapId = "outpost";
+  private gameMode: GameMode = "FFA";
+  private skinId: SkinId = "tactical";
+  private preferredMapId: MapId = "outpost";
+  private preferredMode: GameMode = "FFA";
+
+  get currentMapId(): MapId {
+    return this.mapId;
+  }
+
+  get currentMode(): GameMode {
+    return this.gameMode;
+  }
+
+  get world(): PhysicsWorld {
+    return getMap(this.mapId).world;
+  }
+
+  setPreferred(mapId: MapId, mode: GameMode): void {
+    this.preferredMapId = mapId;
+    this.preferredMode = mode;
+  }
 
   constructor(
     private readonly onMessage: (message: ServerMessage) => void,
@@ -234,10 +283,11 @@ export class NetworkClient {
     return this.activeWeaponSlot;
   }
 
-  connect(name: string, classId: ClassId, roomCode: string | null): void {
+  connect(name: string, classId: ClassId, roomCode: string | null, skinId: SkinId = "tactical"): void {
     this.name = name;
     this.classId = classId;
     this.roomCode = roomCode;
+    this.skinId = skinId;
     this.lastWeaponSwitchAt = -Infinity;
     this.serverTimeOffset = 0;
     this.hasServerTimeOffset = false;
@@ -258,7 +308,7 @@ export class NetworkClient {
     if (this.pendingInputs.length > MAX_PENDING_INPUTS) this.pendingInputs.shift();
     if (this.prediction) {
       this.prevPredictedPos = { ...this.prediction.position };
-      const step = stepPlayerPhysics(this.prediction, packet, this.activeClassId, undefined, this.activeWeaponSlot);
+      const step = stepPlayerPhysics(this.prediction, packet, this.activeClassId, undefined, this.activeWeaponSlot, this.world);
       if (step.jumpedPadId) this.jumpPadTriggeredAt = performance.now();
       this.currPredictedPos = { ...this.prediction.position };
     }
@@ -271,6 +321,17 @@ export class NetworkClient {
 
   throwGrenade(yaw: number, pitch: number): void {
     this.send({ type: "grenade", yaw, pitch });
+  }
+
+  sendSkin(skinId: SkinId): void {
+    this.skinId = skinId;
+    if (!this.isConnected) return;
+    this.send({ type: "skin", skinId });
+  }
+
+  voteMap(mapId: MapId): void {
+    if (!this.isConnected) return;
+    this.send({ type: "vote-map", mapId });
   }
 
   sendVoiceState(micOn: boolean, speaking: boolean): void {
@@ -335,7 +396,7 @@ export class NetworkClient {
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return;
       this.onStatus("connected");
-      this.send({ type: "join", name: this.name, classId: this.classId });
+      this.send({ type: "join", name: this.name, classId: this.classId, mapId: this.roomCode ? this.preferredMapId : undefined, mode: this.roomCode ? this.preferredMode : undefined, skinId: this.skinId });
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => {
         this.send({ type: "ping", t: performance.now() });
@@ -367,6 +428,8 @@ export class NetworkClient {
         this.onStatus("error");
       }
       if (message.type === "joined") {
+        this.mapId = message.mapId;
+        this.gameMode = message.mode;
         this.observeServerTime(message.serverTime);
         this.playerId = message.id;
         this.playerList = message.players;
@@ -383,6 +446,8 @@ export class NetworkClient {
         this.pendingInputs = [];
         this.sequence = 0;
       } else if (message.type === "snapshot") {
+        this.mapId = message.mapId;
+        this.gameMode = message.mode;
         this.playerList = message.players;
         this.grenadeList = message.grenades;
         const local = message.players.find((player) => player.id === this.playerId);
@@ -449,7 +514,7 @@ export class NetworkClient {
       // Replay unacknowledged inputs on top of authoritative state
       const replayed = makePhysics(local);
       for (const input of this.pendingInputs) {
-        stepPlayerPhysics(replayed, input, this.activeClassId, undefined, this.activeWeaponSlot);
+        stepPlayerPhysics(replayed, input, this.activeClassId, undefined, this.activeWeaponSlot, this.world);
       }
       const dx = visualPos.x - replayed.position.x;
       const dy = visualPos.y - replayed.position.y;
@@ -477,7 +542,7 @@ export class NetworkClient {
       return;
     }
     for (const input of this.pendingInputs) {
-      stepPlayerPhysics(this.prediction, input, this.activeClassId, undefined, this.activeWeaponSlot);
+      stepPlayerPhysics(this.prediction, input, this.activeClassId, undefined, this.activeWeaponSlot, this.world);
     }
   }
 

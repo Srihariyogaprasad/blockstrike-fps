@@ -2,9 +2,21 @@ import { ARENA_BLOCKS, JUMP_PADS, LADDER_ZONES } from "./map";
 import {
   clamp, CROUCH_HEIGHT, FIXED_DT, HEAD_HEIGHT, HEAD_WIDTH, LADDER_CLIMB_SPEED, MAX_HORIZONTAL_SPEED, PLAYER_DEPTH, PLAYER_WIDTH,
   STAND_HEIGHT, STEP_HEIGHT, HUMAN_BODY_EXTRA_XZ, HUMAN_BODY_EXTRA_Y, HUMAN_HEAD_EXTRA_XZ, HUMAN_HEAD_EXTRA_Y,
-  type AABB, type InputPacket, type PhysicsState, type Vec3, type WeaponSlot,
+  type AABB, type InputPacket, type JumpPad, type LadderZone, type PhysicsState, type Vec3, type WeaponSlot,
   wrapYaw,
 } from "./types";
+
+export interface PhysicsWorld {
+  blocks: AABB[];
+  ladders: LadderZone[];
+  jumpPads: JumpPad[];
+}
+
+export const DEFAULT_WORLD: PhysicsWorld = {
+  blocks: ARENA_BLOCKS,
+  ladders: LADDER_ZONES,
+  jumpPads: JUMP_PADS,
+};
 import { WEAPONS } from "./weapons";
 
 const HALF_W = PLAYER_WIDTH / 2;
@@ -16,28 +28,28 @@ function overlaps(aMin: Vec3, aMax: Vec3, box: AABB): boolean {
     && aMin.z < box.max.z && aMax.z > box.min.z;
 }
 
-function playerIntersects(position: Vec3, height: number): boolean {
+function playerIntersects(position: Vec3, height: number, blocks: AABB[]): boolean {
   if (![position.x, position.y, position.z, height].every(Number.isFinite)) return true;
   const min = { x: position.x - HALF_W, y: position.y, z: position.z - HALF_D };
   const max = { x: position.x + HALF_W, y: position.y + height, z: position.z + HALF_D };
-  return ARENA_BLOCKS.some((box) => overlaps(min, max, box));
+  return blocks.some((box) => overlaps(min, max, box));
 }
 
-export function canUncrouch(position: Vec3): boolean {
+export function canUncrouch(position: Vec3, blocks: AABB[] = ARENA_BLOCKS): boolean {
   if (![position.x, position.y, position.z].every(Number.isFinite)) return false;
-  return !playerIntersects(position, STAND_HEIGHT);
+  return !playerIntersects(position, STAND_HEIGHT, blocks);
 }
 
-function tryStep(position: Vec3, axis: "x" | "z", amount: number, height: number): boolean {
+function tryStep(position: Vec3, axis: "x" | "z", amount: number, height: number, blocks: AABB[]): boolean {
   const candidate = { ...position, [axis]: position[axis] + amount };
-  if (!playerIntersects(candidate, height)) {
+  if (!playerIntersects(candidate, height, blocks)) {
     position[axis] = candidate[axis];
     return true;
   }
 
   const min = { x: candidate.x - HALF_W, y: candidate.y, z: candidate.z - HALF_D };
   const max = { x: candidate.x + HALF_W, y: candidate.y + height, z: candidate.z + HALF_D };
-  const stepTop = ARENA_BLOCKS
+  const stepTop = blocks
     .filter((box) =>
       overlaps(min, max, box) && box.max.y > position.y + 0.001
       && box.max.y - position.y <= STEP_HEIGHT + 0.001,
@@ -46,18 +58,18 @@ function tryStep(position: Vec3, axis: "x" | "z", amount: number, height: number
   if (!Number.isFinite(stepTop)) return false;
 
   const stepped = { ...candidate, y: stepTop };
-  if (playerIntersects(stepped, height)) return false;
+  if (playerIntersects(stepped, height, blocks)) return false;
   position.x = stepped.x;
   position.y = stepped.y;
   position.z = stepped.z;
   return true;
 }
 
-function verticalMove(state: PhysicsState, amount: number, height: number): void {
+function verticalMove(state: PhysicsState, amount: number, height: number, blocks: AABB[]): void {
   const oldY = state.position.y;
   const targetY = oldY + amount;
   if (amount <= 0) {
-    const landing = ARENA_BLOCKS
+    const landing = blocks
       .filter((box) =>
         state.position.x + HALF_W > box.min.x && state.position.x - HALF_W < box.max.x
         && state.position.z + HALF_D > box.min.z && state.position.z - HALF_D < box.max.z
@@ -71,7 +83,7 @@ function verticalMove(state: PhysicsState, amount: number, height: number): void
       return;
     }
   } else {
-    const ceiling = ARENA_BLOCKS
+    const ceiling = blocks
       .filter((box) =>
         state.position.x + HALF_W > box.min.x && state.position.x - HALF_W < box.max.x
         && state.position.z + HALF_D > box.min.z && state.position.z - HALF_D < box.max.z
@@ -94,7 +106,9 @@ export function stepPlayerPhysics(
   classId: keyof typeof WEAPONS,
   dt = FIXED_DT,
   weaponSlot: WeaponSlot = "primary",
+  world: PhysicsWorld = DEFAULT_WORLD,
 ): { jumpedPadId: string | null } {
+  const blocks = world.blocks;
   if (!state.position || !state.velocity) {
     state.position = { x: 0, y: 0, z: 0 };
     state.velocity = { x: 0, y: 0, z: 0 };
@@ -133,7 +147,7 @@ export function stepPlayerPhysics(
     if (input.crouch !== true || state.slideTime === 0) state.isSliding = false;
   }
   let wantsCrouch = input.crouch === true || state.isSliding;
-  if (!wantsCrouch && state.crouching && !canUncrouch(state.position)) wantsCrouch = true;
+  if (!wantsCrouch && state.crouching && !canUncrouch(state.position, blocks)) wantsCrouch = true;
   state.crouching = wantsCrouch;
   const height = state.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
 
@@ -157,7 +171,7 @@ export function stepPlayerPhysics(
   }
 
   // --- Ladder climbing check (smooth, zero snagging) ---
-  const ladder = LADDER_ZONES.find((zone) =>
+  const ladder = world.ladders.find((zone) =>
     state.position.x + HALF_W > zone.min.x && state.position.x - HALF_W < zone.max.x
     && state.position.z + HALF_D > zone.min.z && state.position.z - HALF_D < zone.max.z
     && state.position.y < zone.max.y && state.position.y + height > zone.min.y,
@@ -199,17 +213,17 @@ export function stepPlayerPhysics(
     state.velocity.z *= scale;
   }
 
-  tryStep(state.position, "x", state.velocity.x * frame, height);
-  tryStep(state.position, "z", state.velocity.z * frame, height);
+  tryStep(state.position, "x", state.velocity.x * frame, height, blocks);
+  tryStep(state.position, "z", state.velocity.z * frame, height, blocks);
   if (!climbing) {
     state.velocity.y -= 20 * frame;
   }
-  verticalMove(state, state.velocity.y * frame, height);
+  verticalMove(state, state.velocity.y * frame, height, blocks);
 
   // --- Glowing Jump Pads (authoritative launch) ---
   let jumpedPadId: string | null = null;
   if (state.velocity.y <= 4.0) {
-    for (const pad of JUMP_PADS) {
+    for (const pad of world.jumpPads) {
       const dy = state.position.y - pad.y;
       if (dy >= -0.2 && dy <= 0.65 && Math.hypot(state.position.x - pad.x, state.position.z - pad.z) <= pad.radius) {
         state.velocity.y = pad.launchVy;

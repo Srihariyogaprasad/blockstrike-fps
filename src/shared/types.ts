@@ -85,8 +85,16 @@ export interface PublicGrenade {
   thrownAt: number;
 }
 export type MatchPhase = "PLAYING" | "ENDED";
-export type ClassId = "triggerman" | "hunter" | "runner";
+export type ClassId = "triggerman" | "hunter" | "runner" | "vince" | "detective" | "commando" | "marksman";
 export type WeaponSlot = "primary" | "knife";
+export type GameMode = "FFA" | "TDM" | "GUNGAME";
+export type MapId = "outpost" | "sandstorm" | "neonyard";
+export type SkinId = "tactical" | "carbon" | "solar" | "crimson" | "arctic";
+export type TeamId = "red" | "blue";
+export const GAME_MODES: GameMode[] = ["FFA", "TDM", "GUNGAME"];
+export const MAP_IDS: MapId[] = ["outpost", "sandstorm", "neonyard"];
+export const SKIN_IDS: SkinId[] = ["tactical", "carbon", "solar", "crimson", "arctic"];
+export const GUNGAME_ORDER: ClassId[] = ["triggerman", "runner", "marksman", "vince", "detective", "commando", "hunter"];
 
 export interface InputPacket {
   type: "input";
@@ -119,13 +127,15 @@ export type VoiceStateMessage = { type: "voice-state"; micOn: boolean; speaking:
 export type VoiceDataMessage = { type: "voice-data"; pcm: string };
 
 export type ClientMessage =
-  | { type: "join"; name: string; classId: ClassId }
+  | { type: "join"; name: string; classId: ClassId; mapId?: MapId; mode?: GameMode; skinId?: SkinId }
   | InputPacket
   | ShootPacket
   | GrenadePacket
   | { type: "weapon"; slot: WeaponSlot }
   | { type: "reload" }
   | { type: "class"; classId: ClassId }
+  | { type: "skin"; skinId: SkinId }
+  | { type: "vote-map"; mapId: MapId }
   | { type: "ping"; t: number }
   | { type: "pong"; id: number }
   | VoiceDataMessage
@@ -196,6 +206,11 @@ export interface PlayerState {
   botTargetSeenSince: number;
   speaking: boolean;
   micOn: boolean;
+  team: TeamId | null;
+  skinId: SkinId;
+  gunTier: number;
+  shotsFired: number;
+  shotsHit: number;
   lastKiller: string;
   lastWeapon: string;
   ads: boolean;
@@ -246,6 +261,11 @@ export interface PublicPlayer {
   ping: number;
   bot: boolean;
   speaking: boolean;
+  team: TeamId | null;
+  skinId: SkinId;
+  gunTier: number;
+  shotsFired: number;
+  shotsHit: number;
 }
 
 export interface KillEvent {
@@ -257,11 +277,13 @@ export interface KillEvent {
   streak: number;
   scoreAward: number;
   airOrSlide: boolean;
+  distance: number;
+  noScope: boolean;
 }
 
 export type ServerMessage =
-  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; serverTime: number }
-  | { type: "snapshot"; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number }
+  | { type: "joined"; id: string; name: string; roomCode: string | null; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; serverTime: number; mapId: MapId; mode: GameMode }
+  | { type: "snapshot"; players: PublicPlayer[]; grenades: PublicGrenade[]; phase: MatchPhase; timeLeft: number; lastProcessedSeq: number; serverTime: number; mapId: MapId; mode: GameMode }
   | { type: "playerJoined"; player: PublicPlayer }
   | { type: "playerLeft"; id: string }
   | {
@@ -275,8 +297,9 @@ export type ServerMessage =
   | { type: "damage"; damage: number; headshot: boolean; source: Vec3; hitPoint: Vec3; weaponSlot: WeaponSlot | "grenade" }
   | { type: "ammo"; ammo: number; reloading: boolean; reloadProgress: number }
   | { type: "kill"; event: KillEvent }
-  | { type: "matchEnd"; podium: PublicPlayer[]; timeLeft: number }
-  | { type: "matchStart"; timeLeft: number }
+  | { type: "matchEnd"; podium: PublicPlayer[]; timeLeft: number; maps: MapId[]; winnerTeam: TeamId | null; winnerId: string | null; mode: GameMode }
+  | { type: "matchStart"; timeLeft: number; mapId: MapId; mode: GameMode }
+  | { type: "mapVotes"; votes: Partial<Record<MapId, number>> }
   | { type: "ping"; id: number; serverTime: number }
   | { type: "pong"; t: number; serverTime: number }
   | { type: "voice-state"; fromId: string; micOn: boolean; speaking: boolean }
