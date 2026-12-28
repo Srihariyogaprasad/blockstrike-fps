@@ -580,7 +580,12 @@ export class GameHud {
       this.spotIndex.textContent = String(CLASS_ORDER.indexOf(this.selectedClass) + 1).padStart(2, "0");
     }
     if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
-    if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
+    if (this.spotlightImg) {
+      this.spotlightImg.src = this.capturePreview(this.selectedClass);
+      this.spotlightImg.classList.remove("spot-pop");
+      void this.spotlightImg.offsetWidth;
+      this.spotlightImg.classList.add("spot-pop");
+    }
     const stats: Record<string, number> = {
       damage: Math.min(100, (weapon.bodyDamage / 72) * 100),
       fireRate: Math.min(100, (1000 / weapon.fireIntervalMs / 13.3) * 100),
@@ -901,7 +906,7 @@ export class GameHud {
     this.spotIndex = element("span", "spot-index", "01");
     const wordmark = element("h1", "game-title editorial-wordmark");
     wordmark.append(document.createTextNode("BLOCKSTRIKE"), element("span", "wordmark-slash", "/"));
-    const subtitle = element("p", "game-subtitle editorial-subtitle", "TACTICAL ARENA FPS");
+    const subtitle = element("p", "game-subtitle editorial-subtitle", "MULTIPLAYER · 3D ARENA FPS");
     const heroBlock = element("div", "stage-hero");
     heroBlock.append(wordmark, subtitle);
     if (!this.touchMode) {
@@ -956,7 +961,17 @@ export class GameHud {
       spotBarsHost,
       swatchHost,
     );
-    stage.append(heroBlock, showcase);
+    const emberField = element("div", "ember-field");
+    emberField.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 16; i++) {
+      const ember = element("span", "ember");
+      ember.style.setProperty("--ex", `${(i * 61) % 100}%`);
+      ember.style.setProperty("--ed", `${7 + (i % 5) * 2.4}s`);
+      ember.style.setProperty("--edl", `${-(i * 137) % 11}s`);
+      ember.style.setProperty("--es", `${2 + (i % 3)}px`);
+      emberField.append(ember);
+    }
+    stage.append(emberField, heroBlock, showcase);
     stage.addEventListener("pointermove", (event) => {
       if (window.matchMedia("(hover: none)").matches) return;
       const rect = showcase.getBoundingClientRect();
