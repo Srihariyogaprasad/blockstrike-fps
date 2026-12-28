@@ -33,7 +33,7 @@ try {
   renderer.setBaseFov(playerSettings.fov);
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`[IRONPULSE renderer] 3D arena initialization failed: ${message}. The UI remains usable, but the arena will not render.`);
+  console.error(`[BLOCKSTRIKE renderer] 3D arena initialization failed: ${message}. The UI remains usable, but the arena will not render.`);
   const canvas = document.createElement("canvas");
   canvas.className = "game-canvas";
   canvas.width = Math.max(1, sceneContainer.clientWidth);
@@ -486,7 +486,7 @@ function frame(now: number): void {
   } catch (error) {
     if (safeNow - lastFrameErrorAt >= 5_000) {
       lastFrameErrorAt = safeNow;
-      console.error("IRONPULSE recovered from a client frame error.", error);
+      console.error("BLOCKSTRIKE recovered from a client frame error.", error);
       hud.showServerError("A game update was interrupted. The arena is recovering.");
     }
   }

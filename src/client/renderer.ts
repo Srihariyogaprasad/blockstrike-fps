@@ -501,10 +501,10 @@ export class GameRenderer {
   private readonly resizeFallback = (): void => this.resize();
   private readonly contextLostHandler = (event: Event): void => {
     event.preventDefault();
-    console.warn("IRONPULSE WebGL context was lost; waiting for browser recovery.");
+    console.warn("BLOCKSTRIKE WebGL context was lost; waiting for browser recovery.");
   };
   private readonly contextRestoredHandler = (): void => {
-    console.info("IRONPULSE WebGL context restored.");
+    console.info("BLOCKSTRIKE WebGL context restored.");
     this.resize();
     this.lastSkyUpdateAt = -Infinity;
     this.lastLightingUpdateAt = -Infinity;
@@ -736,7 +736,7 @@ export class GameRenderer {
     try {
       webglRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
     } catch (error) {
-      throw new Error(`[IRONPULSE renderer] WebGLRenderer could not be created: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`[BLOCKSTRIKE renderer] WebGLRenderer could not be created: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.renderer = webglRenderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.5 : 2));
@@ -748,7 +748,7 @@ export class GameRenderer {
     // if the sky texture or fog fails to apply.
     this.renderer.setClearColor(0x11151b, 1);
     this.renderer.domElement.className = "game-canvas";
-    this.renderer.domElement.setAttribute("aria-label", "IRONPULSE arena");
+    this.renderer.domElement.setAttribute("aria-label", "BLOCKSTRIKE arena");
     this.renderer.domElement.addEventListener("webglcontextlost", this.contextLostHandler);
     this.renderer.domElement.addEventListener("webglcontextrestored", this.contextRestoredHandler);
     container.append(this.renderer.domElement);
@@ -873,7 +873,7 @@ export class GameRenderer {
     if (this.loggedSetupErrors.has(label)) return;
     this.loggedSetupErrors.add(label);
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[IRONPULSE renderer] Degraded visuals: ${label} setup failed (${message}). Continuing without it.`);
+    console.warn(`[BLOCKSTRIKE renderer] Degraded visuals: ${label} setup failed (${message}). Continuing without it.`);
   }
 
   get canvas(): HTMLCanvasElement {

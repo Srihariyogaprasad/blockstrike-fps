@@ -30,7 +30,7 @@ for (const origin of process.env.ALLOWED_ORIGINS?.split(",").map((value) => valu
   }
 }
 if (SERVE_CLIENT && !existsSync(CLIENT_INDEX)) {
-  console.error(`IRONPULSE client build is missing: ${CLIENT_INDEX}`);
+  console.error(`BLOCKSTRIKE client build is missing: ${CLIENT_INDEX}`);
   console.error("Run npm run build before npm start.");
   process.exit(1);
 }
@@ -119,7 +119,7 @@ function sendError(socket: WebSocket, message: string): void {
       socket.send(JSON.stringify({ type: "error", message }));
       socket.close(1008, "Invalid message");
     } catch (error) {
-      console.warn("IRONPULSE could not send a WebSocket error response.", error);
+      console.warn("BLOCKSTRIKE could not send a WebSocket error response.", error);
       socket.terminate();
     }
   }
@@ -177,7 +177,7 @@ function serveStatic(request: IncomingMessage, response: ServerResponse): void {
     }
     const stream = createReadStream(filePath);
     stream.on("error", (error) => {
-      console.error(`IRONPULSE static asset read failed (${pathname}):`, error);
+      console.error(`BLOCKSTRIKE static asset read failed (${pathname}):`, error);
       if (response.destroyed) return;
       if (!response.headersSent) {
         const status = "code" in error && error.code === "ENOENT" ? 404 : 500;
@@ -195,14 +195,14 @@ function serveStatic(request: IncomingMessage, response: ServerResponse): void {
       response.writeHead(404, { "x-content-type-options": "nosniff" }).end("Not found");
       return;
     }
-    console.error(`IRONPULSE static request failed (${pathname}):`, error);
+    console.error(`BLOCKSTRIKE static request failed (${pathname}):`, error);
     if (!response.headersSent) writeJson(response, 500, { error: "Unable to serve the requested file." });
     else response.destroy(error instanceof Error ? error : undefined);
   }
 }
 
 const server = createServer((request, response) => {
-  response.on("error", (error) => console.warn("IRONPULSE HTTP response failed.", error));
+  response.on("error", (error) => console.warn("BLOCKSTRIKE HTTP response failed.", error));
   try {
     if (!applyCors(request, response)) return;
     if (request.method === "OPTIONS") {
@@ -233,12 +233,12 @@ const server = createServer((request, response) => {
       return;
     }
     if (!SERVE_CLIENT) {
-      writeJson(response, 503, { error: "The IRONPULSE frontend is deployed separately." });
+      writeJson(response, 503, { error: "The BLOCKSTRIKE frontend is deployed separately." });
       return;
     }
     serveStatic(request, response);
   } catch (error) {
-    console.error("IRONPULSE HTTP request handler failed:", error);
+    console.error("BLOCKSTRIKE HTTP request handler failed:", error);
     if (!response.headersSent) writeJson(response, 500, { error: "Internal server error." });
     else response.destroy(error instanceof Error ? error : undefined);
   }
@@ -279,7 +279,7 @@ server.on("upgrade", (request, socket, head) => {
       websocketServer.emit("connection", websocket, request);
     });
   } catch (error) {
-    console.error("IRONPULSE WebSocket upgrade failed:", error);
+    console.error("BLOCKSTRIKE WebSocket upgrade failed:", error);
     rejectUpgrade(socket, 400, "Invalid WebSocket upgrade request.");
   }
 });
@@ -414,7 +414,7 @@ websocketServer.on("connection", (socket, request) => {
         }
         connection.room.receive(connection.playerId, message);
       } catch (error) {
-        console.error("IRONPULSE WebSocket message dispatch failed:", error);
+        console.error("BLOCKSTRIKE WebSocket message dispatch failed:", error);
         sendError(socket, "The server could not process this message.");
       }
     });
@@ -422,23 +422,23 @@ websocketServer.on("connection", (socket, request) => {
       try {
         connection.room?.removeSocket(socket);
       } catch (error) {
-        console.error("IRONPULSE disconnect cleanup failed:", error);
+        console.error("BLOCKSTRIKE disconnect cleanup failed:", error);
       } finally {
         connections.delete(socket);
       }
     });
     socket.on("error", (error) => {
-      console.warn("IRONPULSE WebSocket connection error:", error);
+      console.warn("BLOCKSTRIKE WebSocket connection error:", error);
       try {
         connection.room?.removeSocket(socket);
       } catch (cleanupError) {
-        console.error("IRONPULSE socket-error cleanup failed:", cleanupError);
+        console.error("BLOCKSTRIKE socket-error cleanup failed:", cleanupError);
       } finally {
         connections.delete(socket);
       }
     });
   } catch (error) {
-    console.error("IRONPULSE WebSocket connection setup failed:", error);
+    console.error("BLOCKSTRIKE WebSocket connection setup failed:", error);
     socket.terminate();
   }
 });
@@ -564,14 +564,14 @@ const heartbeat = setInterval(() => {
       }
       if (socket.readyState === WebSocket.OPEN) socket.ping();
     } catch (error) {
-      console.warn("IRONPULSE WebSocket heartbeat failed; terminating the connection.", error);
+      console.warn("BLOCKSTRIKE WebSocket heartbeat failed; terminating the connection.", error);
       socket.terminate();
     }
   }
 }, 10_000);
 
 websocketServer.on("error", (error) => {
-  console.error("IRONPULSE WebSocket server error:", error);
+  console.error("BLOCKSTRIKE WebSocket server error:", error);
 });
 
 server.on("clientError", (error, socket) => {
@@ -582,10 +582,10 @@ server.on("clientError", (error, socket) => {
 server.once("error", (error: NodeJS.ErrnoException) => {
   clearInterval(heartbeat);
   if (error.code === "EADDRINUSE") {
-    console.error(`IRONPULSE could not start: port ${PORT} is already in use.`);
+    console.error(`BLOCKSTRIKE could not start: port ${PORT} is already in use.`);
     console.error("Stop the process using that port or set PORT to another available port.");
   } else {
-    console.error(`IRONPULSE could not start on port ${PORT}: ${error.message}`);
+    console.error(`BLOCKSTRIKE could not start on port ${PORT}: ${error.message}`);
   }
   process.exit(1);
 });
@@ -593,8 +593,8 @@ server.once("error", (error: NodeJS.ErrnoException) => {
 server.listen(PORT, "0.0.0.0", () => {
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : PORT;
-  if (SERVE_CLIENT) console.log(`IRONPULSE ready — open http://localhost:${actualPort}`);
-  else console.log(`IRONPULSE WebSocket server ready — ws://localhost:${actualPort}/ws`);
+  if (SERVE_CLIENT) console.log(`BLOCKSTRIKE ready — open http://localhost:${actualPort}`);
+  else console.log(`BLOCKSTRIKE WebSocket server ready — ws://localhost:${actualPort}/ws`);
   console.log(`Health check: http://localhost:${actualPort}/health`);
   console.log(`Listening on 0.0.0.0:${actualPort}`);
 });
@@ -628,10 +628,10 @@ function closeHttpServer(): void {
 process.on("SIGINT", () => shutdown());
 process.on("SIGTERM", () => shutdown());
 process.on("uncaughtException", (error) => {
-  console.error("IRONPULSE uncaught exception; shutting down safely.", error);
+  console.error("BLOCKSTRIKE uncaught exception; shutting down safely.", error);
   shutdown(1);
 });
 process.on("unhandledRejection", (reason) => {
-  console.error("IRONPULSE unhandled rejection; shutting down safely.", reason);
+  console.error("BLOCKSTRIKE unhandled rejection; shutting down safely.", reason);
   shutdown(1);
 });

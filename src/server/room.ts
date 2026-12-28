@@ -986,7 +986,7 @@ export class GameRoom {
       this.consecutiveTickErrors = 0;
     } catch (error) {
       this.consecutiveTickErrors++;
-      console.error(`IRONPULSE room ${this.id} tick failed (${this.consecutiveTickErrors}/3):`, error);
+      console.error(`BLOCKSTRIKE room ${this.id} tick failed (${this.consecutiveTickErrors}/3):`, error);
       if (this.consecutiveTickErrors >= 3) {
         this.failRoom();
         return;
@@ -1005,7 +1005,7 @@ export class GameRoom {
         if (this.isWaitingForPlayers) this.enterWaitingState(now);
         else this.resetMatch(now);
       } catch (recoveryError) {
-        console.error(`IRONPULSE room ${this.id} recovery failed:`, recoveryError);
+        console.error(`BLOCKSTRIKE room ${this.id} recovery failed:`, recoveryError);
         this.failRoom();
       }
     }
@@ -1506,7 +1506,7 @@ export class GameRoom {
     try {
       socket.send(JSON.stringify(message));
     } catch (error) {
-      console.warn("IRONPULSE could not send a room message; terminating the connection.", error);
+      console.warn("BLOCKSTRIKE could not send a room message; terminating the connection.", error);
       socket.terminate();
     }
   }

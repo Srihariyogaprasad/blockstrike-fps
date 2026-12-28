@@ -240,7 +240,7 @@ export class GameAudio {
       ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextConstructor) {
       this.unavailable = true;
-      console.warn("Web Audio is unavailable; IRONPULSE will continue without sound.");
+      console.warn("Web Audio is unavailable; BLOCKSTRIKE will continue without sound.");
       return;
     }
     let context: AudioContext | null = null;
@@ -269,7 +269,7 @@ export class GameAudio {
       this.noiseBuffer = noiseBuffer;
     } catch (error) {
       this.unavailable = true;
-      console.warn("Web Audio could not be initialized; IRONPULSE will continue without sound.", error);
+      console.warn("Web Audio could not be initialized; BLOCKSTRIKE will continue without sound.", error);
       if (context && context.state !== "closed") {
         void context.close().catch((closeError: unknown) => {
           console.warn("Partially initialized Web Audio context could not be closed.", closeError);
@@ -281,7 +281,7 @@ export class GameAudio {
   private disableContext(error: unknown): void {
     if (this.unavailable) return;
     this.unavailable = true;
-    console.warn("Web Audio playback failed; IRONPULSE will continue without sound.", error);
+    console.warn("Web Audio playback failed; BLOCKSTRIKE will continue without sound.", error);
     const context = this.context;
     this.context = null;
     this.master = null;

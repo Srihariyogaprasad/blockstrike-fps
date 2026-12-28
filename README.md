@@ -1,6 +1,6 @@
-# IRONPULSE
+# BLOCKSTRIKE
 
-**IRONPULSE — Tactical Arena** is an original browser-based multiplayer arena FPS. Created by Srihari Yogaprasad. The game server owns movement, match state, bots, weapon timing, hit detection, and scores.
+**BLOCKSTRIKE — Tactical Arena** is an original browser-based multiplayer arena FPS. Created by Srihari Yogaprasad. The game server owns movement, match state, bots, weapon timing, hit detection, and scores.
 
 ## Run locally
 
@@ -29,7 +29,7 @@ Vercel serves the static Vite client; it does not host the persistent, 60 Hz Web
 
 1. Create a Render Web Service from this repository and use the included `render.yaml` (or configure the service manually).
 2. The build command is `npm ci --include=dev && npm run build`; it produces both `dist/client` and `dist/server/index.cjs`. The start command is `npm start`. The service listens on Render's injected `PORT`, serves the frontend at `/`, and exposes `/health`.
-3. `ALLOWED_ORIGINS` is optional and accepts comma-separated exact origins. Localhost and Vercel deployments are allowed by default; the Render service accepts the known IRONPULSE Render origins. Add any custom frontend origin here before deploying it.
+3. `ALLOWED_ORIGINS` is optional and accepts comma-separated exact origins. Localhost and Vercel deployments are allowed by default; the Render service accepts the known BLOCKSTRIKE Render origins. Add any custom frontend origin here before deploying it.
 4. Use an always-on instance for persistent multiplayer WebSockets; scale its resources to match expected concurrent rooms.
 
 ### Frontend (Vercel)

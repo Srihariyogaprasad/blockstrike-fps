@@ -16,8 +16,8 @@ const WEAPON_TAGS: Record<ClassId, string> = {
   marshal: "REVOLVER", bastion: "LMG", longshot: "DMR",
 };
 
-/** Original IRONPULSE emblem: sharp chevron over a pulse wave (inline SVG). */
-export const IRONPULSE_EMBLEM = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+/** Original BLOCKSTRIKE emblem: sharp chevron over a pulse wave (inline SVG). */
+export const BLOCKSTRIKE_EMBLEM = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">`
   + `<path d="M8 30 L32 12 L56 30 L48 30 L32 19 L16 30 Z" fill="#22d3ee"/>`
   + `<polyline points="8,42 22,42 27,30 34,50 39,42 56,42" fill="none" stroke="#f59e0b" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`
@@ -806,13 +806,13 @@ export class GameHud {
     toolbar.append(settingsButton, this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton);
     const hero = element("div", "menu-hero");
     const logoImg = element("img", "brand-emblem");
-    logoImg.src = IRONPULSE_EMBLEM;
-    logoImg.alt = "IRONPULSE emblem";
+    logoImg.src = BLOCKSTRIKE_EMBLEM;
+    logoImg.alt = "BLOCKSTRIKE emblem";
     logoImg.draggable = false;
     hero.append(
       logoImg,
       element("span", "eyebrow", "TACTICAL ARENA"),
-      element("h1", "game-title", "IRONPULSE"),
+      element("h1", "game-title", "BLOCKSTRIKE"),
       element("span", "title-accent"),
       element("p", "game-subtitle", "MOVE FAST. HOLD MID. OWN THE ROUND."),
     );

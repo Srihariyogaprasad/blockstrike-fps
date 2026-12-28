@@ -386,7 +386,7 @@ export class NetworkClient {
       socket = new WebSocket(this.buildSocketUrl());
     } catch (error) {
       this.stopped = true;
-      console.error("IRONPULSE WebSocket URL is invalid.", error);
+      console.error("BLOCKSTRIKE WebSocket URL is invalid.", error);
       this.onStatus("error");
       this.onError(error instanceof Error ? error.message : "The configured WebSocket URL is invalid.");
       return;
@@ -408,14 +408,14 @@ export class NetworkClient {
       try {
         parsed = JSON.parse(event.data) as unknown;
       } catch (error) {
-        console.warn("IRONPULSE received malformed server JSON.", error);
+        console.warn("BLOCKSTRIKE received malformed server JSON.", error);
         this.onStatus("error");
         this.onError("The game server sent an invalid response.");
         socket.close(1002, "Invalid server message");
         return;
       }
       if (!isServerMessage(parsed)) {
-        console.warn("IRONPULSE received a server message with an invalid schema.");
+        console.warn("BLOCKSTRIKE received a server message with an invalid schema.");
         this.onStatus("error");
         this.onError("The game server sent an invalid response.");
         socket.close(1002, "Invalid server message");
@@ -468,7 +468,7 @@ export class NetworkClient {
       }
       this.onMessage(message);
       } catch (error) {
-        console.error("IRONPULSE server message dispatch failed.", error);
+        console.error("BLOCKSTRIKE server message dispatch failed.", error);
         this.onError("The game client could not process a server update.");
         socket.close(1011, "Client message processing failed");
       }
@@ -592,7 +592,7 @@ export class NetworkClient {
     try {
       this.socket.send(JSON.stringify(message));
     } catch (error) {
-      console.warn("IRONPULSE could not send a WebSocket message.", error);
+      console.warn("BLOCKSTRIKE could not send a WebSocket message.", error);
       this.onError("Connection interrupted. Reconnecting…");
     }
   }

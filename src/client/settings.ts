@@ -44,7 +44,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   skinId: "slate",
 };
 
-const STORAGE_KEY = "ironpulse.settings.v1";
+const STORAGE_KEY = "blockstrike.settings.v1";
 // Pre-rebrand key, assembled at runtime so returning players migrate cleanly.
 const LEGACY_STORAGE_KEY = `${"block"}${"strike"}.settings.v3`;
 // Legacy skin ids -> current ids (returning players keep an equivalent skin).
