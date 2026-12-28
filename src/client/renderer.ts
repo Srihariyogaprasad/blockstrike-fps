@@ -1909,36 +1909,40 @@ export class GameRenderer {
 
   private createWallMurals(): void {
     const mapId = this.mapDef.id;
+    // Offsets are +0.12 INWARD from each wall's true inner AABB face:
+    // ironworks perimeter inner faces sit at ±58.75 (scaled 96->120 walls),
+    // sunstone/harbor at ±51. Plane +z normals point into the arena.
     const placements: { pos: [number, number, number]; rotY: number; w: number; h: number }[] =
       mapId === "ironworks"
         ? [
-          { pos: [0, 3.4, -58.96], rotY: 0, w: 20, h: 4.4 },
-          { pos: [0, 3.4, 58.96], rotY: Math.PI, w: 20, h: 4.4 },
-          { pos: [-58.96, 3.4, 0], rotY: Math.PI / 2, w: 20, h: 4.4 },
-          { pos: [58.96, 3.4, 0], rotY: -Math.PI / 2, w: 20, h: 4.4 },
-          { pos: [-43.7, 1.7, -29.96], rotY: 0, w: 6.5, h: 2.2 },
-          { pos: [43.7, 1.7, 29.96], rotY: Math.PI, w: 6.5, h: 2.2 },
+          { pos: [0, 3.4, -58.63], rotY: 0, w: 22, h: 5.5 },
+          { pos: [0, 3.4, 58.63], rotY: Math.PI, w: 22, h: 5.5 },
+          { pos: [-58.63, 3.4, 0], rotY: Math.PI / 2, w: 22, h: 5.5 },
+          { pos: [58.63, 3.4, 0], rotY: -Math.PI / 2, w: 22, h: 5.5 },
+          { pos: [-43.75, 1.7, -29.88], rotY: 0, w: 7, h: 2.6 },
+          { pos: [43.75, 1.7, 29.88], rotY: Math.PI, w: 7, h: 2.6 },
         ]
         : mapId === "sunstone"
           ? [
-            { pos: [0, 3.2, -50.96], rotY: 0, w: 18, h: 4 },
-            { pos: [0, 3.2, 50.96], rotY: Math.PI, w: 18, h: 4 },
-            { pos: [-50.96, 3.2, 0], rotY: Math.PI / 2, w: 18, h: 4 },
-            { pos: [50.96, 3.2, 0], rotY: -Math.PI / 2, w: 18, h: 4 },
-            { pos: [0, 0.9, 9.03], rotY: 0, w: 11, h: 1.5 },
-            { pos: [-25.96, 1.7, -29.2], rotY: Math.PI / 2, w: 5, h: 2 },
+            { pos: [0, 3.4, -50.88], rotY: 0, w: 20, h: 5 },
+            { pos: [0, 3.4, 50.88], rotY: Math.PI, w: 20, h: 5 },
+            { pos: [-50.88, 3.4, 0], rotY: Math.PI / 2, w: 20, h: 5 },
+            { pos: [50.88, 3.4, 0], rotY: -Math.PI / 2, w: 20, h: 5 },
+            { pos: [0, 0.9, 9.12], rotY: 0, w: 14, h: 1.6 },
+            { pos: [-25.88, 1.7, -29.2], rotY: Math.PI / 2, w: 6, h: 2.4 },
           ]
           : [
-            { pos: [0, 3.2, -50.96], rotY: 0, w: 18, h: 4 },
-            { pos: [0, 3.2, 50.96], rotY: Math.PI, w: 18, h: 4 },
-            { pos: [-50.96, 3.2, 0], rotY: Math.PI / 2, w: 18, h: 4 },
-            { pos: [50.96, 3.2, 0], rotY: -Math.PI / 2, w: 18, h: 4 },
-            { pos: [-28, 1.3, -21.46], rotY: 0, w: 16, h: 2.2 },
+            { pos: [0, 3.4, -50.88], rotY: 0, w: 20, h: 5 },
+            { pos: [0, 3.4, 50.88], rotY: Math.PI, w: 20, h: 5 },
+            { pos: [-50.88, 3.4, 0], rotY: Math.PI / 2, w: 20, h: 5 },
+            { pos: [50.88, 3.4, 0], rotY: -Math.PI / 2, w: 20, h: 5 },
+            { pos: [-28, 1.3, -21.38], rotY: 0, w: 18, h: 2.4 },
           ];
     const texture = this.makeMuralTexture(mapId);
     this.avatarTextures.set(`mural-${mapId}`, texture);
     const material = new THREE.MeshBasicMaterial({
-      map: texture, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, toneMapped: false,
+      map: texture, transparent: true, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -2, toneMapped: false,
     });
     this.materials.set(`mural-${mapId}`, material);
     for (const spot of placements) {

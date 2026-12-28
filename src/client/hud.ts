@@ -629,8 +629,29 @@ export class GameHud {
     if (!classId) return;
     this.selectedClass = classId;
     this.updateClassSelection();
+    this.updateSpotlight();
     this.queuedClass.textContent = `${WEAPONS[classId].className} QUEUED FOR NEXT LIFE`;
     this.queuedClass.classList.remove("hidden");
+    this.showToast(`Next respawn: ${WEAPONS[classId].weaponName}`);
+    this.audio.uiSelect();
+  }
+
+  private makeGunPills(container: HTMLElement, className: string): HTMLButtonElement[] {
+    const buttons: HTMLButtonElement[] = [];
+    CLASS_ORDER.forEach((classId, index) => {
+      const pill = element("button", className, `${index + 1} ${WEAPONS[classId].className}`);
+      pill.type = "button";
+      pill.dataset.classId = classId;
+      pill.addEventListener("mousedown", (event) => event.stopPropagation());
+      pill.addEventListener("mouseenter", () => this.audio.uiHover());
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.callbacks.classSelect(index);
+      });
+      container.append(pill);
+      buttons.push(pill);
+    });
+    return buttons;
   }
 
   addKill(event: KillEvent, localName: string): void {
@@ -1199,10 +1220,13 @@ export class GameHud {
   private buildDeathOverlay(): void {
     const progress = element("div", "death-progress");
     progress.append(this.deathProgress);
+    const gunRow = element("div", "death-gun-row");
+    this.makeGunPills(gunRow, "death-gun-pill");
     this.deathOverlay.append(
       this.deathTitle,
       this.deathKiller,
       progress,
+      gunRow,
       this.deathQueuedClass,
     );
   }
@@ -1293,11 +1317,15 @@ export class GameHud {
     this.pauseSettingsButton.type = "button";
     this.pauseSettingsButton.classList.add("pause-quick-button");
     this.pauseSettingsButton.addEventListener("click", () => this.openSettings());
+    const gunRow = element("div", "pause-gun-row");
+    gunRow.append(element("span", "pause-gun-label", "SWITCH GUN (1-7)"));
+    this.makeGunPills(gunRow, "pause-gun-pill");
     this.pauseOverlay.append(
       element("span", "eyebrow", "TACTICAL PAUSE"),
       element("h2", "reconnect-title pause-title", "PAUSED"),
       pauseInfoRow,
       resume,
+      gunRow,
       voiceRow,
       this.pauseSettingsButton,
     );
@@ -1695,6 +1723,9 @@ export class GameHud {
   private updateClassSelection(): void {
     for (const [classId, card] of this.classCards) {
       card.classList.toggle("selected", classId === this.selectedClass);
+    }
+    for (const pill of this.pauseOverlay.querySelectorAll<HTMLElement>(".pause-gun-pill, .death-gun-pill")) {
+      pill.classList.toggle("selected", pill.dataset.classId === this.selectedClass);
     }
   }
 

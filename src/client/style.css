@@ -3337,3 +3337,69 @@ body:has(.start-overlay:not(.hidden)) .developer-credit { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .ember, .showcase::before, .command-dock .play-button, .editorial-wordmark { animation: none; }
 }
+
+/* --- v11 Gun-switch hardening + pause/death quick-switch pills --- */
+.weapon-rail { z-index: 35; pointer-events: auto; }
+.weapon-rail .class-card.rail-row { pointer-events: auto; cursor: pointer; }
+.showcase { pointer-events: none; }
+.showcase .skin-swatch { pointer-events: auto; }
+.command-dock { bottom: calc(132px + env(safe-area-inset-bottom)); }
+
+.pause-gun-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+  max-width: 640px;
+}
+
+.pause-gun-label {
+  width: 100%;
+  color: var(--steel-ink, #5a5d66);
+  font: 700 9px var(--mono);
+  letter-spacing: 0.18em;
+  text-align: center;
+}
+
+.pause-gun-pill, .death-gun-pill {
+  padding: 8px 11px;
+  border: 1.5px solid var(--ink);
+  border-radius: 0;
+  background: var(--bone);
+  color: var(--ink);
+  font: 800 10px var(--mono);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.pause-gun-pill:hover, .death-gun-pill:hover { background: var(--titanium); }
+.pause-gun-pill.selected, .death-gun-pill.selected {
+  background: var(--vermilion);
+  border-color: var(--vermilion);
+  color: #fff;
+}
+
+.death-gun-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.death-gun-pill {
+  background: transparent;
+  border-color: rgba(242, 241, 236, 0.65);
+  color: var(--bone);
+  padding: 6px 9px;
+  font-size: 9px;
+}
+
+.death-gun-pill.selected { background: var(--vermilion); border-color: var(--vermilion); color: #fff; }
+
+@media (max-width: 900px) {
+  .command-dock { bottom: calc(140px + env(safe-area-inset-bottom)); }
+}

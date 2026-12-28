@@ -254,6 +254,10 @@ export class InputController {
     if (event.code === "Digit1") this.callbacks.classSelect(0);
     if (event.code === "Digit2") this.callbacks.classSelect(1);
     if (event.code === "Digit3") this.callbacks.classSelect(2);
+    if (event.code === "Digit4") this.callbacks.classSelect(3);
+    if (event.code === "Digit5") this.callbacks.classSelect(4);
+    if (event.code === "Digit6") this.callbacks.classSelect(5);
+    if (event.code === "Digit7") this.callbacks.classSelect(6);
     this.keys.add(event.code);
   };
 
