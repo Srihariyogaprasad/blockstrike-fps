@@ -157,7 +157,6 @@ export class GameHud {
   private readonly pauseSettingsButton = element("button", "reconnect-button", "⚙ SETTINGS");
   private readonly settingsReadouts = new Map<keyof PlayerSettings, HTMLOutputElement>();
   private settings: PlayerSettings;
-  private readonly classCards = new Map<ClassId, HTMLButtonElement>();
   private readonly touchMode: boolean;
   private touchRoot: HTMLDivElement | null = null;
   private touchElements: TouchControlElements | null = null;
@@ -209,7 +208,6 @@ export class GameHud {
   private crosshairPreview: HTMLDivElement | null = null;
   private micMeterFill: HTMLDivElement | null = null;
   private voiceSettingButton: HTMLButtonElement | null = null;
-  private readonly weaponThumbs = new Map<ClassId, HTMLImageElement>();
   private spotlightImg: HTMLImageElement | null = null;
   private spotlightName: HTMLElement | null = null;
   private spotlightWeapon: HTMLElement | null = null;
@@ -580,11 +578,8 @@ export class GameHud {
     // Guard: re-rendering 8 studio previews on every settings tick (e.g.
     // slider drags) would jank — only capture when the skin actually changed
     // or previews were never generated.
-    if (this.lastPreviewSkin !== this.settings.skinId || this.weaponThumbs.size === 0) {
+    if (this.lastPreviewSkin !== this.settings.skinId) {
       this.lastPreviewSkin = this.settings.skinId;
-      for (const [classId, img] of this.weaponThumbs) {
-        img.src = this.capturePreview(classId);
-      }
       if (this.spotlightImg) this.spotlightImg.src = this.capturePreview(this.selectedClass);
     }
     for (const [skinId, button] of this.skinSwatches) {
@@ -601,7 +596,7 @@ export class GameHud {
       this.spotIndex.textContent = String(CLASS_ORDER.indexOf(this.selectedClass) + 1).padStart(2, "0");
     }
     if (this.spotlightTag) this.spotlightTag.textContent = WEAPON_TAGS[this.selectedClass];
-    // Single sync point: every selection path (rail, arrows, ArrowLeft/Right,
+    // Single sync point: every selection path (arrows, ArrowLeft/Right,
     // 1-7 keys, pause/death pills, saved loadout on startup) funnels through
     // updateSpotlight, so the under-PLAY badge can never go stale.
     this.loadoutBadge.textContent = `${weapon.className} · ${weapon.weaponName}`;
@@ -922,41 +917,6 @@ export class GameHud {
     toolbarRight.append(this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton, settingsButton);
     topStrip.append(brandBlock, this.serverStatusPill, toolbarRight);
 
-    // Zone 2: vertical weapon index rail.
-    const rail = element("aside", "weapon-rail");
-    rail.append(element("span", "rail-title", "ARSENAL / 07"));
-    const railList = element("div", "rail-list");
-    for (const classId of CLASS_ORDER) {
-      const weapon = WEAPONS[classId];
-      const row = element("button", "class-card rail-row");
-      row.type = "button";
-      row.dataset.classId = classId;
-      const thumb = element("img", "weapon-thumb rail-thumb");
-      thumb.alt = weapon.weaponName;
-      thumb.src = weaponFallbackSvg(classId);
-      thumb.draggable = false;
-      this.weaponThumbs.set(classId, thumb);
-      const meta = element("span", "rail-meta");
-      meta.append(
-        element("strong", "rail-name", weapon.className),
-        element("span", "rail-tag", WEAPON_TAGS[classId]),
-      );
-      row.append(
-        element("span", "rail-index", String(CLASS_ORDER.indexOf(classId) + 1).padStart(2, "0")),
-        thumb,
-        meta,
-      );
-      row.addEventListener("mouseenter", () => this.audio.uiHover());
-      row.addEventListener("click", () => {
-        this.audio.uiSelect();
-        this.selectHomepageWeapon(CLASS_ORDER.indexOf(classId));
-      });
-      this.classCards.set(classId, row);
-      railList.append(row);
-    }
-    rail.append(railList);
-    this.updateClassSelection();
-
     // Zone 3: open center stage with wordmark + frameless showcase.
     const stage = element("main", "editorial-stage");
     this.spotIndex = element("span", "spot-index", "01");
@@ -1069,7 +1029,7 @@ export class GameHud {
     });
 
     const bodyRow = element("div", "editorial-body");
-    bodyRow.append(rail, stage);
+    bodyRow.append(stage);
 
     // Zone 4: bottom command dock.
     const dock = element("footer", "command-dock");
@@ -1786,9 +1746,6 @@ export class GameHud {
   }
 
   private updateClassSelection(): void {
-    for (const [classId, card] of this.classCards) {
-      card.classList.toggle("selected", classId === this.selectedClass);
-    }
     for (const pill of this.pauseOverlay.querySelectorAll<HTMLElement>(".pause-gun-pill, .death-gun-pill")) {
       pill.classList.toggle("selected", pill.dataset.classId === this.selectedClass);
     }
