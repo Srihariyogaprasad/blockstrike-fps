@@ -85,16 +85,16 @@ export interface PublicGrenade {
   thrownAt: number;
 }
 export type MatchPhase = "PLAYING" | "ENDED";
-export type ClassId = "triggerman" | "hunter" | "runner" | "vince" | "detective" | "commando" | "marksman";
+export type ClassId = "vanguard" | "phantom" | "strider" | "breacher" | "marshal" | "bastion" | "longshot";
 export type WeaponSlot = "primary" | "knife";
 export type GameMode = "FFA" | "TDM" | "GUNGAME";
-export type MapId = "outpost" | "sandstorm" | "neonyard";
-export type SkinId = "tactical" | "carbon" | "solar" | "crimson" | "arctic";
+export type MapId = "ironworks" | "sunstone" | "harbor";
+export type SkinId = "slate" | "volt" | "copper" | "crimson" | "glacier";
 export type TeamId = "red" | "blue";
 export const GAME_MODES: GameMode[] = ["FFA", "TDM", "GUNGAME"];
-export const MAP_IDS: MapId[] = ["outpost", "sandstorm", "neonyard"];
-export const SKIN_IDS: SkinId[] = ["tactical", "carbon", "solar", "crimson", "arctic"];
-export const GUNGAME_ORDER: ClassId[] = ["triggerman", "runner", "marksman", "vince", "detective", "commando", "hunter"];
+export const MAP_IDS: MapId[] = ["ironworks", "sunstone", "harbor"];
+export const SKIN_IDS: SkinId[] = ["slate", "volt", "copper", "crimson", "glacier"];
+export const GUNGAME_ORDER: ClassId[] = ["vanguard", "strider", "longshot", "breacher", "marshal", "bastion", "phantom"];
 
 export interface InputPacket {
   type: "input";

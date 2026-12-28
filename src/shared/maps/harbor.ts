@@ -1,12 +1,12 @@
 import type { AABB, JumpPad, LadderZone, Vec3 } from "../types";
 import { block, ladderAt, perimeter, stairsX } from "./builder";
 
-// NEON YARD (104x104): twilight container yard — stacked shipping containers,
-// central overhead gantry with duels underneath and on top.
-export const NEONYARD_SIZE = 104;
+// HARBOR PULSE (104x104): coastal twilight shipping dock — stacked cargo
+// containers, central overhead gantry with duels underneath and on top.
+export const HARBOR_SIZE = 104;
 
-export const NEONYARD_BLOCKS: AABB[] = [
-  ...perimeter(NEONYARD_SIZE),
+export const HARBOR_BLOCKS: AABB[] = [
+  ...perimeter(HARBOR_SIZE),
   // Corner container stacks: two levels (tops at y = 2.6 and y = 5.2)
   block(-28, 0, -24, 24, 2.6, 5, "crate"),
   block(-28, 2.6, -24, 24, 2.6, 5, "crate"),
@@ -47,21 +47,21 @@ export const NEONYARD_BLOCKS: AABB[] = [
   block(10, 0, 44, 5, 2.2, 1.3, "cover"),
 ];
 
-export const NEONYARD_LADDERS: LadderZone[] = [
+export const HARBOR_LADDERS: LadderZone[] = [
   ladderAt("ny-gantry-w", -6.4, -10, 0, 6.0, { x: -1, y: 0, z: 0 }),
   ladderAt("ny-gantry-e", 6.4, 10, 0, 6.0, { x: 1, y: 0, z: 0 }),
   ladderAt("ny-nw-box", -28, -20.4, 0, 2.9, { x: 0, y: 0, z: 1 }),
   ladderAt("ny-se-box", 28, 20.4, 0, 2.9, { x: 0, y: 0, z: -1 }),
 ];
 
-export const NEONYARD_JUMP_PADS: JumpPad[] = [
+export const HARBOR_JUMP_PADS: JumpPad[] = [
   { id: "ny-pad-nw", x: -28, y: 0, z: -17, radius: 1.9, launchVy: 13.5, boostX: 0, boostZ: -4 },
   { id: "ny-pad-se", x: 28, y: 0, z: 17, radius: 1.9, launchVy: 13.5, boostX: 0, boostZ: 4 },
   { id: "ny-pad-gantry", x: -13, y: 0, z: 12, radius: 1.9, launchVy: 16.5, boostX: 4, boostZ: -2 },
   { id: "ny-pad-mid-s", x: 0, y: 0, z: 16, radius: 1.9, launchVy: 13.5, boostX: 0, boostZ: 4 },
 ];
 
-export const NEONYARD_SPAWNS: Vec3[] = [
+export const HARBOR_SPAWNS: Vec3[] = [
   { x: -46, y: 0, z: -46 },
   { x: 46, y: 0, z: -46 },
   { x: -46, y: 0, z: 46 },
@@ -78,7 +78,7 @@ export const NEONYARD_SPAWNS: Vec3[] = [
   { x: 44, y: 0, z: 20 },
 ];
 
-export const NEONYARD_WAYPOINTS: Vec3[] = [
+export const HARBOR_WAYPOINTS: Vec3[] = [
   { x: -44, y: 0, z: -44 },
   { x: 0, y: 0, z: -44 },
   { x: 44, y: 0, z: -44 },

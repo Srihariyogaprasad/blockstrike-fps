@@ -1919,3 +1919,22 @@ body { font-family: var(--font-sans); }
   .settings-tabs { flex-wrap: wrap; }
   .settings-tab { flex: 1 1 40%; }
 }
+
+/* --- v6 IRONPULSE original brand identity --- */
+.brand-emblem {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 6px;
+  filter: drop-shadow(0 4px 14px rgba(34, 211, 238, 0.35));
+}
+
+:root { --accent-amber: #f59e0b; }
+
+.game-title {
+  background: linear-gradient(92deg, #f4fbff 20%, #7ee9ff 55%, #f59e0b 105%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 4px 18px rgba(0, 0, 0, 0.45));
+}

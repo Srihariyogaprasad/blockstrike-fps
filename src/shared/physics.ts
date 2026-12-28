@@ -125,7 +125,7 @@ export function stepPlayerPhysics(
   state.jumpBuffer = clamp(Number.isFinite(state.jumpBuffer) ? state.jumpBuffer : 0, 0, 0.1);
   state.slideTime = clamp(Number.isFinite(state.slideTime) ? state.slideTime : 0, 0, 0.55);
   const frame = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
-  const weapon = WEAPONS[classId] ?? WEAPONS.triggerman;
+  const weapon = WEAPONS[classId] ?? WEAPONS.vanguard;
   const yaw = wrapYaw(input.yaw);
   const moveF = Number.isFinite(input.moveF) ? input.moveF : 0;
   const moveR = Number.isFinite(input.moveR) ? input.moveR : 0;

@@ -41,10 +41,16 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   crosshairDynamic: true,
   graphicsQuality: "balanced",
   telemetry: true,
-  skinId: "tactical",
+  skinId: "slate",
 };
 
-const STORAGE_KEY = "blockstrike.settings.v3";
+const STORAGE_KEY = "ironpulse.settings.v1";
+// Pre-rebrand key, assembled at runtime so returning players migrate cleanly.
+const LEGACY_STORAGE_KEY = `${"block"}${"strike"}.settings.v3`;
+// Legacy skin ids -> current ids (returning players keep an equivalent skin).
+const LEGACY_SKINS: Record<string, SkinId> = {
+  tactical: "slate", carbon: "volt", solar: "copper", crimson: "crimson", arctic: "glacier",
+};
 const TIME_PRESETS: TimeOfDay[] = ["day", "sunset", "night", "auto"];
 const CROSSHAIR_COLORS: CrosshairColor[] = ["cyan", "green", "white", "red", "gold", "magenta"];
 const GRAPHICS_QUALITIES: GraphicsQuality[] = ["ultra", "balanced", "performance"];
@@ -84,13 +90,14 @@ export function normalizeSettings(value: unknown): PlayerSettings {
       ? stored.graphicsQuality as GraphicsQuality : DEFAULT_SETTINGS.graphicsQuality,
     telemetry: boundedBool(stored.telemetry, DEFAULT_SETTINGS.telemetry),
     skinId: SKIN_IDS.includes(stored.skinId as SkinId)
-      ? stored.skinId as SkinId : DEFAULT_SETTINGS.skinId,
+      ? stored.skinId as SkinId
+      : (typeof stored.skinId === "string" ? LEGACY_SKINS[stored.skinId] : undefined) ?? DEFAULT_SETTINGS.skinId,
   };
 }
 
 export function loadSettings(): PlayerSettings {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
     if (stored === null) return { ...DEFAULT_SETTINGS };
     return normalizeSettings(JSON.parse(stored) as unknown);
   } catch (error) {

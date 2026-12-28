@@ -42,34 +42,34 @@ export class GameAudio {
     this.ensureContext();
     const attenuation = remote ? Math.max(0.035, 1 - distance / 58) ** 1.65 : 1;
     this.shotPan = remote ? Math.min(1, Math.max(-1, pan)) : 0;
-    if (classId === "triggerman") {
+    if (classId === "vanguard") {
       this.tone(118, 0.16, "triangle", 0.19 * attenuation, 49);
       this.noise(0.075, 0.18 * attenuation, 0, 2_600);
       this.tone(1_780, 0.035, "sine", 0.045 * attenuation, 920, 0.012);
       this.tone(72, 0.12, "sine", 0.07 * attenuation, 42, 0.055);
-    } else if (classId === "hunter") {
+    } else if (classId === "phantom") {
       this.tone(76, 0.34, "sine", 0.28 * attenuation, 35);
       this.noise(0.085, 0.22 * attenuation, 0, 5_200);
       this.noise(0.045, 0.12 * attenuation, 0.018, 10_500);
       this.tone(1_240, 0.045, "square", 0.065 * attenuation, 710, 0.36);
       this.tone(780, 0.055, "triangle", 0.07 * attenuation, 490, 0.43);
-    } else if (classId === "vince") {
+    } else if (classId === "breacher") {
       // Shotgun: deep boom + pump rack.
       this.tone(64, 0.42, "sine", 0.34 * attenuation, 28);
       this.noise(0.16, 0.26 * attenuation, 0, 1_900);
       this.noise(0.05, 0.08 * attenuation, 0.16, 3_400);
       this.tone(210, 0.05, "square", 0.05 * attenuation, 120, 0.17);
-    } else if (classId === "detective") {
+    } else if (classId === "marshal") {
       // Heavy revolver: sharp crack + metallic ring.
       this.tone(140, 0.22, "triangle", 0.24 * attenuation, 55);
       this.noise(0.09, 0.2 * attenuation, 0, 3_600);
       this.tone(2_900, 0.18, "sine", 0.045 * attenuation, 2_400, 0.01);
-    } else if (classId === "commando") {
+    } else if (classId === "bastion") {
       // LMG: heavy sustained thump.
       this.tone(96, 0.15, "triangle", 0.2 * attenuation, 44);
       this.noise(0.06, 0.16 * attenuation, 0, 2_200);
       this.tone(150, 0.08, "sine", 0.09 * attenuation, 70, 0.005);
-    } else if (classId === "marksman") {
+    } else if (classId === "longshot") {
       // DMR: crisp mid crack.
       this.tone(104, 0.2, "triangle", 0.21 * attenuation, 42);
       this.noise(0.07, 0.17 * attenuation, 0, 4_800);
@@ -240,7 +240,7 @@ export class GameAudio {
       ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextConstructor) {
       this.unavailable = true;
-      console.warn("Web Audio is unavailable; BLOCKSTRIKE will continue without sound.");
+      console.warn("Web Audio is unavailable; IRONPULSE will continue without sound.");
       return;
     }
     let context: AudioContext | null = null;
@@ -269,7 +269,7 @@ export class GameAudio {
       this.noiseBuffer = noiseBuffer;
     } catch (error) {
       this.unavailable = true;
-      console.warn("Web Audio could not be initialized; BLOCKSTRIKE will continue without sound.", error);
+      console.warn("Web Audio could not be initialized; IRONPULSE will continue without sound.", error);
       if (context && context.state !== "closed") {
         void context.close().catch((closeError: unknown) => {
           console.warn("Partially initialized Web Audio context could not be closed.", closeError);
@@ -281,7 +281,7 @@ export class GameAudio {
   private disableContext(error: unknown): void {
     if (this.unavailable) return;
     this.unavailable = true;
-    console.warn("Web Audio playback failed; BLOCKSTRIKE will continue without sound.", error);
+    console.warn("Web Audio playback failed; IRONPULSE will continue without sound.", error);
     const context = this.context;
     this.context = null;
     this.master = null;

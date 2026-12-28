@@ -1,9 +1,9 @@
 import type { AABB, JumpPad, LadderZone, Vec3 } from "../types";
 import { block, ladderAt, perimeter, stairs } from "./builder";
 
-// SANDSTORM (104x104): sunlit sandstone courtyard — central raised plaza,
+// SUNSTONE BAZAAR (104x104): warm sunlit terracotta courtyard — central raised plaza,
 // four corner rooftop buildings, east/west market balconies.
-export const SANDSTORM_SIZE = 104;
+export const SUNSTONE_SIZE = 104;
 
 function cornerBuilding(sx: number, sz: number): AABB[] {
   const bx = sx * 34;
@@ -41,8 +41,8 @@ function balcony(sx: number): AABB[] {
   ];
 }
 
-export const SANDSTORM_BLOCKS: AABB[] = [
-  ...perimeter(SANDSTORM_SIZE),
+export const SUNSTONE_BLOCKS: AABB[] = [
+  ...perimeter(SUNSTONE_SIZE),
   // Central raised plaza (top y = 1.8) with N/S stairs
   block(0, 0, 0, 18, 1.8, 18, "platform"),
   block(-5, 1.8, -4, 3.4, 1.1, 1.4, "cover"),
@@ -71,19 +71,19 @@ export const SANDSTORM_BLOCKS: AABB[] = [
   block(14, 0, 44, 1.3, 2.2, 4.5, "cover"),
 ];
 
-export const SANDSTORM_LADDERS: LadderZone[] = [
+export const SUNSTONE_LADDERS: LadderZone[] = [
   ladderAt("ss-nw-roof", -25.2, -30, 0, 4.3, { x: -1, y: 0, z: 0 }),
   ladderAt("ss-ne-roof", 25.2, -30, 0, 4.3, { x: 1, y: 0, z: 0 }),
   ladderAt("ss-sw-roof", -25.2, 30, 0, 4.3, { x: -1, y: 0, z: 0 }),
   ladderAt("ss-se-roof", 25.2, 30, 0, 4.3, { x: 1, y: 0, z: 0 }),
 ];
 
-export const SANDSTORM_JUMP_PADS: JumpPad[] = [
+export const SUNSTONE_JUMP_PADS: JumpPad[] = [
   { id: "ss-pad-west", x: -30, y: 0, z: 11.5, radius: 1.9, launchVy: 15.6, boostX: 0, boostZ: -5.8 },
   { id: "ss-pad-east", x: 30, y: 0, z: -11.5, radius: 1.9, launchVy: 15.6, boostX: 0, boostZ: 5.8 },
 ];
 
-export const SANDSTORM_SPAWNS: Vec3[] = [
+export const SUNSTONE_SPAWNS: Vec3[] = [
   { x: -46, y: 0, z: -46 },
   { x: 46, y: 0, z: -46 },
   { x: -46, y: 0, z: 46 },
@@ -100,7 +100,7 @@ export const SANDSTORM_SPAWNS: Vec3[] = [
   { x: 16, y: 0, z: 30 },
 ];
 
-export const SANDSTORM_WAYPOINTS: Vec3[] = [
+export const SUNSTONE_WAYPOINTS: Vec3[] = [
   { x: -44, y: 0, z: -44 },
   { x: 0, y: 0, z: -44 },
   { x: 44, y: 0, z: -44 },

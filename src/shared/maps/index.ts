@@ -1,8 +1,8 @@
 import type { AABB, JumpPad, LadderZone, MapId, Vec3 } from "../types";
 import type { PhysicsWorld } from "../physics";
-import { OUTPOST_BLOCKS, OUTPOST_JUMP_PADS, OUTPOST_LADDERS, OUTPOST_SIZE, OUTPOST_SPAWNS, OUTPOST_WAYPOINTS } from "./outpost";
-import { SANDSTORM_BLOCKS, SANDSTORM_JUMP_PADS, SANDSTORM_LADDERS, SANDSTORM_SIZE, SANDSTORM_SPAWNS, SANDSTORM_WAYPOINTS } from "./sandstorm";
-import { NEONYARD_BLOCKS, NEONYARD_JUMP_PADS, NEONYARD_LADDERS, NEONYARD_SIZE, NEONYARD_SPAWNS, NEONYARD_WAYPOINTS } from "./neonyard";
+import { IRONWORKS_BLOCKS, IRONWORKS_JUMP_PADS, IRONWORKS_LADDERS, IRONWORKS_SIZE, IRONWORKS_SPAWNS, IRONWORKS_WAYPOINTS } from "./ironworks";
+import { SUNSTONE_BLOCKS, SUNSTONE_JUMP_PADS, SUNSTONE_LADDERS, SUNSTONE_SIZE, SUNSTONE_SPAWNS, SUNSTONE_WAYPOINTS } from "./sunstone";
+import { HARBOR_BLOCKS, HARBOR_JUMP_PADS, HARBOR_LADDERS, HARBOR_SIZE, HARBOR_SPAWNS, HARBOR_WAYPOINTS } from "./harbor";
 
 export interface MapTheme {
   floor: string;
@@ -43,28 +43,28 @@ function define(
 }
 
 export const MAPS: Record<MapId, MapDefinition> = {
-  outpost: define(
-    "outpost", "OUTPOST 120", OUTPOST_SIZE,
-    OUTPOST_BLOCKS, OUTPOST_LADDERS, OUTPOST_JUMP_PADS, OUTPOST_SPAWNS, OUTPOST_WAYPOINTS,
+  ironworks: define(
+    "ironworks", "IRONWORKS", IRONWORKS_SIZE,
+    IRONWORKS_BLOCKS, IRONWORKS_LADDERS, IRONWORKS_JUMP_PADS, IRONWORKS_SPAWNS, IRONWORKS_WAYPOINTS,
     {
-      floor: "#5b6470", wall: "#767f8c", cover: "#49525e", crate: "#8a6f3f", platform: "#6b7482",
-      fog: 0x9fb4c4, skyTop: "#4f7fb8", skyBottom: "#cfe3f2",
+      floor: "#59616b", wall: "#76828f", cover: "#454f5a", crate: "#8a5a30", platform: "#67707d",
+      fog: 0xa8b2ba, skyTop: "#51748f", skyBottom: "#d9c9a8",
     },
   ),
-  sandstorm: define(
-    "sandstorm", "SANDSTORM", SANDSTORM_SIZE,
-    SANDSTORM_BLOCKS, SANDSTORM_LADDERS, SANDSTORM_JUMP_PADS, SANDSTORM_SPAWNS, SANDSTORM_WAYPOINTS,
+  sunstone: define(
+    "sunstone", "SUNSTONE BAZAAR", SUNSTONE_SIZE,
+    SUNSTONE_BLOCKS, SUNSTONE_LADDERS, SUNSTONE_JUMP_PADS, SUNSTONE_SPAWNS, SUNSTONE_WAYPOINTS,
     {
-      floor: "#c2a06b", wall: "#d8ba84", cover: "#b28d55", crate: "#7a5a34", platform: "#cbb27e",
-      fog: 0xe8cf9f, skyTop: "#5f9fd8", skyBottom: "#f7e3b0",
+      floor: "#bd9260", wall: "#d3a468", cover: "#a97c48", crate: "#7a4a2b", platform: "#c9a06a",
+      fog: 0xe6c48d, skyTop: "#5f9fd8", skyBottom: "#f7dd9f",
     },
   ),
-  neonyard: define(
-    "neonyard", "NEON YARD", NEONYARD_SIZE,
-    NEONYARD_BLOCKS, NEONYARD_LADDERS, NEONYARD_JUMP_PADS, NEONYARD_SPAWNS, NEONYARD_WAYPOINTS,
+  harbor: define(
+    "harbor", "HARBOR PULSE", HARBOR_SIZE,
+    HARBOR_BLOCKS, HARBOR_LADDERS, HARBOR_JUMP_PADS, HARBOR_SPAWNS, HARBOR_WAYPOINTS,
     {
-      floor: "#39424f", wall: "#4d5a6b", cover: "#5c6c80", crate: "#7a4a3a", platform: "#546272",
-      fog: 0x5a6f96, skyTop: "#1d2c52", skyBottom: "#7a5a8c",
+      floor: "#2e4356", wall: "#3d5f7f", cover: "#4a7296", crate: "#27597d", platform: "#35536e",
+      fog: 0x51779e, skyTop: "#1d3352", skyBottom: "#7a6a9c",
     },
   ),
 };

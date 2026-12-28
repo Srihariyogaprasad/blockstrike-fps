@@ -33,62 +33,62 @@ const base = {
 };
 
 export const WEAPONS: Record<ClassId, WeaponDefinition> = {
-  triggerman: {
+  vanguard: {
     ...base,
-    id: "triggerman", className: "TRIGGERMAN", weaponName: "RAVEN AR",
+    id: "vanguard", className: "VANGUARD", weaponName: "AR-47 Pulse",
     maxHealth: 100, speed: 1, magazine: 30, reloadMs: 1500,
     fireIntervalMs: 110, automatic: true, bodyDamage: 26, headDamage: 45,
     maxHipSpread: 0.008, maxAdsSpread: 0.001,
     bloomPerShot: 0.002, adsFov: 58, recoil: 0.018,
   },
-  hunter: {
+  phantom: {
     ...base,
-    id: "hunter", className: "HUNTER", weaponName: "LONGSHOT SNIPER",
+    id: "phantom", className: "PHANTOM", weaponName: "VX-9 Rail",
     maxHealth: 75, speed: 1.04, magazine: 4, reloadMs: 1800,
     fireIntervalMs: 880, automatic: false, bodyDamage: 72, headDamage: 120,
     maxHipSpread: 0.012, maxAdsSpread: 0,
     bloomPerShot: 0, adsFov: 30, recoil: 0.09,
     tracerColor: 0xbdf3ff, viewModelScale: 1.28,
   },
-  runner: {
+  strider: {
     ...base,
-    id: "runner", className: "RUN N GUN", weaponName: "VOLT SMG",
+    id: "strider", className: "STRIDER", weaponName: "K-12 Vector",
     maxHealth: 95, speed: 1.12, magazine: 35, reloadMs: 1200,
     fireIntervalMs: 75, automatic: true, bodyDamage: 20, headDamage: 33,
     firstShotSpread: 0.004, maxHipSpread: 0.012, maxAdsSpread: 0.002,
     bloomPerShot: 0.002, adsFov: 64, recoil: 0.012,
     tracerColor: 0x9dffb0, viewModelScale: 0.88,
   },
-  vince: {
+  breacher: {
     ...base,
-    id: "vince", className: "VINCE", weaponName: "BREACHER SG",
+    id: "breacher", className: "BREACHER", weaponName: "M8 Breaker",
     maxHealth: 100, speed: 1.05, magazine: 6, reloadMs: 1900,
     fireIntervalMs: 680, automatic: false, bodyDamage: 15, headDamage: 24,
     maxHipSpread: 0.02, maxAdsSpread: 0.014,
     bloomPerShot: 0, adsFov: 62, recoil: 0.075,
     pellets: 6, pelletSpread: 0.045, tracerColor: 0xffc46b, viewModelScale: 1.12,
   },
-  detective: {
+  marshal: {
     ...base,
-    id: "detective", className: "DETECTIVE", weaponName: "SUNDOWN .44",
+    id: "marshal", className: "MARSHAL", weaponName: "R-6 Iron",
     maxHealth: 95, speed: 1.08, magazine: 6, reloadMs: 1600,
     fireIntervalMs: 360, automatic: false, bodyDamage: 42, headDamage: 78,
     maxHipSpread: 0.006, maxAdsSpread: 0.0005,
     bloomPerShot: 0.0012, adsFov: 55, recoil: 0.05,
     tracerColor: 0xffd98a, viewModelScale: 0.95,
   },
-  commando: {
+  bastion: {
     ...base,
-    id: "commando", className: "COMMANDO", weaponName: "BASTION LMG",
+    id: "bastion", className: "BASTION", weaponName: "H-50 Atlas",
     maxHealth: 115, speed: 0.92, magazine: 50, reloadMs: 2400,
     fireIntervalMs: 125, automatic: true, bodyDamage: 22, headDamage: 36,
     maxHipSpread: 0.011, maxAdsSpread: 0.004,
     bloomPerShot: 0.0016, adsFov: 60, recoil: 0.016,
     tracerColor: 0xffe2a8, viewModelScale: 1.22,
   },
-  marksman: {
+  longshot: {
     ...base,
-    id: "marksman", className: "MARKSMAN", weaponName: "PIERCE DMR",
+    id: "longshot", className: "LONGSHOT", weaponName: "D-10 Lancer",
     maxHealth: 90, speed: 1.02, magazine: 10, reloadMs: 1600,
     fireIntervalMs: 240, automatic: false, bodyDamage: 44, headDamage: 75,
     firstShotSpread: 0.001, maxHipSpread: 0.01, maxAdsSpread: 0.001,
@@ -101,5 +101,5 @@ export const WEAPONS: Record<ClassId, WeaponDefinition> = {
 export const KNIFE_REACH = 3.0;
 
 export const CLASS_ORDER: ClassId[] = [
-  "triggerman", "hunter", "runner", "vince", "detective", "commando", "marksman",
+  "vanguard", "phantom", "strider", "breacher", "marshal", "bastion", "longshot",
 ];

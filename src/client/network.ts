@@ -20,8 +20,8 @@ function isVec3(value: unknown): value is Vec3 {
 }
 
 function isClassId(value: unknown): value is ClassId {
-  return value === "triggerman" || value === "hunter" || value === "runner"
-    || value === "vince" || value === "detective" || value === "commando" || value === "marksman";
+  return value === "vanguard" || value === "phantom" || value === "strider"
+    || value === "breacher" || value === "marshal" || value === "bastion" || value === "longshot";
 }
 
 function isMapId(value: unknown): value is MapId {
@@ -164,9 +164,9 @@ function makePhysics(player: PublicPlayer): PhysicsState {
 export class NetworkClient {
   private socket: WebSocket | null = null;
   private name = "Guest_0000";
-  private classId: ClassId = "triggerman";
+  private classId: ClassId = "vanguard";
   private roomCode: string | null = null;
-  private activeClassId: ClassId = "triggerman";
+  private activeClassId: ClassId = "vanguard";
   private activeWeaponSlot: WeaponSlot = "primary";
   private lastWeaponSwitchAt = -Infinity;
   private playerId: string | null = null;
@@ -185,10 +185,10 @@ export class NetworkClient {
   private serverTimeOffset = 0;
   private hasServerTimeOffset = false;
   private jumpPadTriggeredAt = 0;
-  private mapId: MapId = "outpost";
+  private mapId: MapId = "ironworks";
   private gameMode: GameMode = "FFA";
-  private skinId: SkinId = "tactical";
-  private preferredMapId: MapId = "outpost";
+  private skinId: SkinId = "slate";
+  private preferredMapId: MapId = "ironworks";
   private preferredMode: GameMode = "FFA";
 
   get currentMapId(): MapId {
@@ -283,7 +283,7 @@ export class NetworkClient {
     return this.activeWeaponSlot;
   }
 
-  connect(name: string, classId: ClassId, roomCode: string | null, skinId: SkinId = "tactical"): void {
+  connect(name: string, classId: ClassId, roomCode: string | null, skinId: SkinId = "slate"): void {
     this.name = name;
     this.classId = classId;
     this.roomCode = roomCode;
@@ -386,7 +386,7 @@ export class NetworkClient {
       socket = new WebSocket(this.buildSocketUrl());
     } catch (error) {
       this.stopped = true;
-      console.error("BLOCKSTRIKE WebSocket URL is invalid.", error);
+      console.error("IRONPULSE WebSocket URL is invalid.", error);
       this.onStatus("error");
       this.onError(error instanceof Error ? error.message : "The configured WebSocket URL is invalid.");
       return;
@@ -408,14 +408,14 @@ export class NetworkClient {
       try {
         parsed = JSON.parse(event.data) as unknown;
       } catch (error) {
-        console.warn("BLOCKSTRIKE received malformed server JSON.", error);
+        console.warn("IRONPULSE received malformed server JSON.", error);
         this.onStatus("error");
         this.onError("The game server sent an invalid response.");
         socket.close(1002, "Invalid server message");
         return;
       }
       if (!isServerMessage(parsed)) {
-        console.warn("BLOCKSTRIKE received a server message with an invalid schema.");
+        console.warn("IRONPULSE received a server message with an invalid schema.");
         this.onStatus("error");
         this.onError("The game server sent an invalid response.");
         socket.close(1002, "Invalid server message");
@@ -468,7 +468,7 @@ export class NetworkClient {
       }
       this.onMessage(message);
       } catch (error) {
-        console.error("BLOCKSTRIKE server message dispatch failed.", error);
+        console.error("IRONPULSE server message dispatch failed.", error);
         this.onError("The game client could not process a server update.");
         socket.close(1011, "Client message processing failed");
       }
@@ -592,7 +592,7 @@ export class NetworkClient {
     try {
       this.socket.send(JSON.stringify(message));
     } catch (error) {
-      console.warn("BLOCKSTRIKE could not send a WebSocket message.", error);
+      console.warn("IRONPULSE could not send a WebSocket message.", error);
       this.onError("Connection interrupted. Reconnecting…");
     }
   }

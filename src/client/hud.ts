@@ -8,19 +8,27 @@ import { isTouchDevice, type TouchControlElements } from "./input";
 import { DEFAULT_SETTINGS, nextTimeOfDay, type GraphicsQuality, type PlayerSettings, type TimeOfDay } from "./settings";
 
 const SKIN_LABELS: Record<SkinId, string> = {
-  tactical: "Tactical", carbon: "Carbon Cyan", solar: "Solar Gold", crimson: "Crimson Ops", arctic: "Arctic",
+  slate: "Slate Standard", volt: "Volt Cyan", copper: "Copper Forge", crimson: "Crimson Zero", glacier: "Glacier Ops",
 };
 const MODE_LABELS: Record<GameMode, string> = { FFA: "Free-For-All", TDM: "Team Deathmatch", GUNGAME: "Gun Game" };
 const WEAPON_TAGS: Record<ClassId, string> = {
-  triggerman: "AR", hunter: "SNIPER", runner: "SMG", vince: "SHOTGUN",
-  detective: "REVOLVER", commando: "LMG", marksman: "DMR",
+  vanguard: "RIFLE", phantom: "SNIPER", strider: "SMG", breacher: "SHOTGUN",
+  marshal: "REVOLVER", bastion: "LMG", longshot: "DMR",
 };
+
+/** Original IRONPULSE emblem: sharp chevron over a pulse wave (inline SVG). */
+export const IRONPULSE_EMBLEM = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">`
+  + `<path d="M8 30 L32 12 L56 30 L48 30 L32 19 L16 30 Z" fill="#22d3ee"/>`
+  + `<polyline points="8,42 22,42 27,30 34,50 39,42 56,42" fill="none" stroke="#f59e0b" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`
+  + `</svg>`,
+)}`;
 
 /** Crisp stylized SVG silhouette used only if 3D snapshot capture fails. */
 function weaponFallbackSvg(classId: ClassId): string {
   const barrel: Record<ClassId, number> = {
-    triggerman: 150, hunter: 190, runner: 105, vince: 165,
-    detective: 85, commando: 175, marksman: 180,
+    vanguard: 150, phantom: 190, strider: 105, breacher: 165,
+    marshal: 85, bastion: 175, longshot: 180,
   };
   const len = barrel[classId];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">`
@@ -80,7 +88,7 @@ export class GameHud {
   private readonly fpsPing = element("span", "fps-ping", "FPS -- · PING --");
   private readonly healthValue = element("strong", "health-value", "100");
   private readonly healthFill = element("span", "health-fill");
-  private readonly classLabel = element("span", "class-label", "TRIGGERMAN");
+  private readonly classLabel = element("span", "class-label", "VANGUARD");
   private readonly shieldLabel = element("span", "shield-label hidden", "SPAWN SHIELD");
   private readonly streakLabel = element("span", "streak-label hidden");
   private readonly ammoValue = element("strong", "ammo-value", "30");
@@ -133,7 +141,7 @@ export class GameHud {
   private touchGrenadeButton: HTMLButtonElement | null = null;
   private rotateOverlay: HTMLDivElement | null = null;
   private speakingIds: Set<string> = new Set();
-  private selectedClass: ClassId = "triggerman";
+  private selectedClass: ClassId = "vanguard";
   private localId: string | null = null;
   private lastKillAt = 0;
   private readonly feedEntries: HTMLElement[] = [];
@@ -587,10 +595,10 @@ export class GameHud {
     const killer = element("span", "feed-killer", event.killer);
     const victim = element("span", "feed-victim", event.victim);
     row.append(killer);
-    if (event.weapon === "[KNIFE]") {
-      row.append(element("span", "feed-knife-badge", " [KNIFE] "));
-    } else if (event.weapon === "[BOMB]") {
-      row.append(element("span", "feed-bomb-badge", " [BOMB] "));
+    if (event.weapon === "[BLADE]") {
+      row.append(element("span", "feed-knife-badge", " [BLADE] "));
+    } else if (event.weapon === "[FRAG]") {
+      row.append(element("span", "feed-bomb-badge", " [FRAG] "));
     } else {
       row.append(element("span", "feed-weapon", ` ${event.weapon} `));
     }
@@ -601,7 +609,7 @@ export class GameHud {
     while (this.feedEntries.length > 4) this.feedEntries.pop()?.remove();
     if (event.killer === localName) {
       const toast = element("div", "kill-confirmation");
-      const baseAward = (event.weapon === "[BOMB]" ? 125 : event.weapon === "[KNIFE]" ? 125 : 100) + (event.headshot ? 50 : 0);
+      const baseAward = (event.weapon === "[FRAG]" ? 125 : event.weapon === "[BLADE]" ? 125 : 100) + (event.headshot ? 50 : 0);
       toast.append(element("strong", "kill-score", `+${baseAward}${event.headshot ? " HEADSHOT" : ""}`));
       if (event.airOrSlide) toast.append(element("span", "kill-bonus", "+25 AIR / SLIDE"));
       this.gameHud.append(toast);
@@ -614,7 +622,7 @@ export class GameHud {
       else if (event.multiKill === 2) labels.push("DOUBLE KILL");
       if (event.noScope) labels.push("NO-SCOPE");
       else if (event.distance > 45) labels.push("LONGSHOT");
-      if (event.airOrSlide) labels.push(event.weapon === "[KNIFE]" ? "SLIDE KILL" : "AIRSHOT");
+      if (event.airOrSlide) labels.push(event.weapon === "[BLADE]" ? "SLIDE KILL" : "AIRSHOT");
       for (const [i, label] of labels.entries()) {
         const banner = element("div", "multi-kill-banner", label);
         banner.style.marginTop = `${i * 46}px`;
@@ -701,7 +709,7 @@ export class GameHud {
     this.healthValue.textContent = String(Math.ceil(local.health));
     this.healthFill.style.width = `${Math.max(0, local.health / local.maxHealth) * 100}%`;
     const knifeEquipped = local.weaponSlot === "knife";
-    this.classLabel.textContent = knifeEquipped ? "COMBAT KNIFE" : WEAPONS[local.classId].className;
+    this.classLabel.textContent = knifeEquipped ? "TAC-BLADE" : WEAPONS[local.classId].className;
     this.ammoValue.textContent = knifeEquipped ? "∞" : local.reloading ? "RELOAD" : String(local.ammo);
     this.ammoMax.textContent = knifeEquipped ? "MELEE"
       : local.reloading ? "" : `/ ${WEAPONS[local.classId].magazine}`;
@@ -716,7 +724,7 @@ export class GameHud {
     if (this.touchElements) {
       this.touchElements.fire.textContent = knifeEquipped ? "ATTACK" : "FIRE";
       this.touchElements.fire.setAttribute("aria-label", knifeEquipped ? "Attack with knife" : "Fire primary weapon");
-      this.touchSwapButton!.textContent = knifeEquipped ? "KNIFE" : "GUN";
+      this.touchSwapButton!.textContent = knifeEquipped ? "BLADE" : "GUN";
       this.touchSwapButton!.setAttribute("aria-label", knifeEquipped ? "Switch to primary gun" : "Switch to combat knife");
       this.touchSwapButton!.classList.toggle("active", knifeEquipped);
     }
@@ -746,7 +754,7 @@ export class GameHud {
       this.lastScoreboardRenderAt = performance.now();
       this.renderScoreboard(players);
     }
-    const scoped = local.weaponSlot === "primary" && local.classId === "hunter" && ads;
+    const scoped = local.weaponSlot === "primary" && local.classId === "phantom" && ads;
     this.gameHud.classList.toggle("sniper-ads", scoped);
     this.scopeOverlay.classList.toggle("hidden", !scoped);
     const speed = Math.hypot(local.velocity.x, local.velocity.z);
@@ -797,9 +805,14 @@ export class GameHud {
     });
     toolbar.append(settingsButton, this.startTimeButton, this.startMicButton, this.startSpeakerButton, this.startMuteButton);
     const hero = element("div", "menu-hero");
+    const logoImg = element("img", "brand-emblem");
+    logoImg.src = IRONPULSE_EMBLEM;
+    logoImg.alt = "IRONPULSE emblem";
+    logoImg.draggable = false;
     hero.append(
-      element("span", "eyebrow", "INSTANT-PLAY ARENA"),
-      element("h1", "game-title", "BLOCKSTRIKE"),
+      logoImg,
+      element("span", "eyebrow", "TACTICAL ARENA"),
+      element("h1", "game-title", "IRONPULSE"),
       element("span", "title-accent"),
       element("p", "game-subtitle", "MOVE FAST. HOLD MID. OWN THE ROUND."),
     );
@@ -873,7 +886,7 @@ export class GameHud {
       option.value = mapId;
       this.roomMapSelect.append(option);
     }
-    this.roomMapSelect.value = "outpost";
+    this.roomMapSelect.value = "ironworks";
     mapLabel.append(this.roomMapSelect);
     const modePickLabel = element("label", "field-label", "PRIVATE MODE");
     this.roomModeSelect = element("select", "setting-select room-pref-select");
@@ -943,7 +956,7 @@ export class GameHud {
     }
     const swatchHost = element("div", "skin-swatches");
     const swatchColors: Record<SkinId, string> = {
-      tactical: "#5a6b4a", carbon: "#22d3ee", solar: "#d8a838", crimson: "#c92a3a", arctic: "#dfe6ea",
+      slate: "#7d8b99", volt: "#22d3ee", copper: "#c07f2e", crimson: "#b91c2e", glacier: "#dfe9f2",
     };
     for (const skinId of SKIN_IDS) {
       const swatch = element("button", "skin-swatch", "");
@@ -987,7 +1000,7 @@ export class GameHud {
       }
       this.callbacks.play(
         name, this.selectedClass, rawRoomCode || null,
-        (this.roomMapSelect?.value as MapId | undefined) ?? "outpost",
+        (this.roomMapSelect?.value as MapId | undefined) ?? "ironworks",
         (this.roomModeSelect?.value as GameMode | undefined) ?? "FFA",
       );
     };
@@ -1004,7 +1017,7 @@ export class GameHud {
     this.playButton.append(element("span", "play-arrow", "↗"));
     const keys = element("p", "key-legend", this.touchMode
       ? "LEFT STICK MOVE · DRAG FIRE TO AIM · JUMP · MIC TOP-CENTER"
-      : "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · G BOMB · V MIC · I INSPECT · Q/F KNIFE · RMB AIM · R RELOAD · TAB SCORES");
+      : "WASD MOVE · SPACE JUMP · SHIFT / C SLIDE · G FRAG · V MIC · I INSPECT · Q/F BLADE · RMB AIM · R RELOAD · TAB SCORES");
     playArea.append(this.playButton, keys);
     const leftCol = element("div", "lobby-left");
     leftCol.append(hero, fields, playArea);
@@ -1077,7 +1090,7 @@ export class GameHud {
     const grenadeIcon = element("span", "grenade-icon", "💣");
     this.grenadeRing.append(grenadeIcon);
     this.grenadeHud.append(this.grenadeRing, this.grenadeCount, element("span", "grenade-key", "G"));
-    const hint = element("span", "ammo-hint", "R RELOAD · G BOMB · Q KNIFE");
+    const hint = element("span", "ammo-hint", "R RELOAD · G FRAG · Q BLADE");
     const bottomRight = element("div", "hud-bottom-right");
     bottomRight.append(this.grenadeHud, ammo, hint);
     const hitmarker = element("div", "hitmarker-cross");
@@ -1474,7 +1487,7 @@ export class GameHud {
   }
 
   private weaponLabel(player: PublicPlayer): string {
-    return player.weaponSlot === "knife" ? "KNIFE" : WEAPONS[player.classId].weaponName;
+    return player.weaponSlot === "knife" ? "TAC-BLADE" : WEAPONS[player.classId].weaponName;
   }
 
   private renderScoreboard(players: PublicPlayer[]): void {

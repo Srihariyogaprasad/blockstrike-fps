@@ -148,21 +148,21 @@ const LIGHTING: Record<"day" | "sunset" | "night" | "dawn", LightingPreset> = {
 };
 
 const PALETTES: Record<ClassId, { cloth: string; accent: string; skin: string }> = {
-  triggerman: { cloth: "#41634e", accent: "#e0a84d", skin: "#d1a17b" },
-  hunter: { cloth: "#48576d", accent: "#df775a", skin: "#e2bd93" },
-  runner: { cloth: "#744f3e", accent: "#67c6c0", skin: "#c99370" },
-  vince: { cloth: "#5d4a2f", accent: "#e0873a", skin: "#d8b08c" },
-  detective: { cloth: "#3d3648", accent: "#c9a94e", skin: "#e6c39c" },
-  commando: { cloth: "#44503c", accent: "#9db35c", skin: "#caa27a" },
-  marksman: { cloth: "#37424a", accent: "#6fb7d8", skin: "#dcb28a" },
+  vanguard: { cloth: "#41634e", accent: "#e0a84d", skin: "#d1a17b" },
+  phantom: { cloth: "#48576d", accent: "#df775a", skin: "#e2bd93" },
+  strider: { cloth: "#744f3e", accent: "#67c6c0", skin: "#c99370" },
+  breacher: { cloth: "#5d4a2f", accent: "#e0873a", skin: "#d8b08c" },
+  marshal: { cloth: "#3d3648", accent: "#c9a94e", skin: "#e6c39c" },
+  bastion: { cloth: "#44503c", accent: "#9db35c", skin: "#caa27a" },
+  longshot: { cloth: "#37424a", accent: "#6fb7d8", skin: "#dcb28a" },
 };
 
 export const SKIN_PALETTES: Record<SkinId, { body: string; accent: string; metalness: number }> = {
-  tactical: { body: "#2c3230", accent: "#5a6b4a", metalness: 0.35 },
-  carbon: { body: "#14181c", accent: "#22d3ee", metalness: 0.65 },
-  solar: { body: "#8f6a1d", accent: "#2a2118", metalness: 0.9 },
-  crimson: { body: "#232326", accent: "#c92a3a", metalness: 0.45 },
-  arctic: { body: "#dfe6ea", accent: "#5f7182", metalness: 0.3 },
+  slate: { body: "#39424a", accent: "#7d8b99", metalness: 0.4 },
+  volt: { body: "#10141a", accent: "#22d3ee", metalness: 0.65 },
+  copper: { body: "#9a6224", accent: "#26221e", metalness: 0.85 },
+  crimson: { body: "#26262b", accent: "#b91c2e", metalness: 0.45 },
+  glacier: { body: "#e6edf2", accent: "#5f7d99", metalness: 0.3 },
 };
 
 let canvasFallbackWarningShown = false;
@@ -361,7 +361,7 @@ function makeFaceTexture(classId: ClassId, bot: boolean): THREE.CanvasTexture {
     context.fillStyle = "#302b28";
     context.fillRect(13, 22, 12, 5);
     context.fillRect(39, 22, 12, 5);
-    context.fillStyle = classId === "hunter" ? "#e8d99d" : "#d8e8dc";
+    context.fillStyle = classId === "phantom" ? "#e8d99d" : "#d8e8dc";
     context.fillRect(16, 28, 7, 5);
     context.fillRect(41, 28, 7, 5);
     context.fillStyle = "#202b2d";
@@ -501,10 +501,10 @@ export class GameRenderer {
   private readonly resizeFallback = (): void => this.resize();
   private readonly contextLostHandler = (event: Event): void => {
     event.preventDefault();
-    console.warn("BLOCKSTRIKE WebGL context was lost; waiting for browser recovery.");
+    console.warn("IRONPULSE WebGL context was lost; waiting for browser recovery.");
   };
   private readonly contextRestoredHandler = (): void => {
-    console.info("BLOCKSTRIKE WebGL context restored.");
+    console.info("IRONPULSE WebGL context restored.");
     this.resize();
     this.lastSkyUpdateAt = -Infinity;
     this.lastLightingUpdateAt = -Infinity;
@@ -540,8 +540,8 @@ export class GameRenderer {
   private landingDip = 0;
   private previousFallSpeed = 0;
   private disposed = false;
-  private mapDef: MapDefinition = getMap("outpost");
-  private localSkinId: SkinId = "tactical";
+  private mapDef: MapDefinition = getMap("ironworks");
+  private localSkinId: SkinId = "slate";
   private inspectUntil = 0;
   private particleScale = 1;
 
@@ -736,7 +736,7 @@ export class GameRenderer {
     try {
       webglRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
     } catch (error) {
-      throw new Error(`[BLOCKSTRIKE renderer] WebGLRenderer could not be created: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`[IRONPULSE renderer] WebGLRenderer could not be created: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.renderer = webglRenderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.5 : 2));
@@ -748,7 +748,7 @@ export class GameRenderer {
     // if the sky texture or fog fails to apply.
     this.renderer.setClearColor(0x11151b, 1);
     this.renderer.domElement.className = "game-canvas";
-    this.renderer.domElement.setAttribute("aria-label", "BLOCKSTRIKE arena");
+    this.renderer.domElement.setAttribute("aria-label", "IRONPULSE arena");
     this.renderer.domElement.addEventListener("webglcontextlost", this.contextLostHandler);
     this.renderer.domElement.addEventListener("webglcontextrestored", this.contextRestoredHandler);
     container.append(this.renderer.domElement);
@@ -873,7 +873,7 @@ export class GameRenderer {
     if (this.loggedSetupErrors.has(label)) return;
     this.loggedSetupErrors.add(label);
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[BLOCKSTRIKE renderer] Degraded visuals: ${label} setup failed (${message}). Continuing without it.`);
+    console.warn(`[IRONPULSE renderer] Degraded visuals: ${label} setup failed (${message}). Continuing without it.`);
   }
 
   get canvas(): HTMLCanvasElement {
@@ -1192,15 +1192,15 @@ export class GameRenderer {
     const length = Math.min(32, wallDistance);
     const to = from.clone().add(new THREE.Vector3(direction.x, direction.y, direction.z).multiplyScalar(length));
     const colors: Record<ClassId, string> = {
-      triggerman: "#f1b84f",
-      hunter: "#d8fbff",
-      runner: "#fff1a6",
-      vince: "#ffc46b",
-      detective: "#ffd98a",
-      commando: "#ffe2a8",
-      marksman: "#bdf3ff",
+      vanguard: "#f1b84f",
+      phantom: "#d8fbff",
+      strider: "#fff1a6",
+      breacher: "#ffc46b",
+      marshal: "#ffd98a",
+      bastion: "#ffe2a8",
+      longshot: "#bdf3ff",
     };
-    const duration = classId === "hunter" ? 260 : classId === "runner" ? 48 : 90;
+    const duration = classId === "phantom" ? 260 : classId === "strider" ? 48 : 90;
     this.addTracerSegment(from, to, colors[classId], duration);
     if (Number.isFinite(wallDistance) && wallDistance <= 32) {
       this.addImpactSpark(to, direction);
@@ -1223,19 +1223,19 @@ export class GameRenderer {
       return;
     }
     const colors: Record<ClassId, string> = {
-      triggerman: "#f1b84f",
-      hunter: "#d8fbff",
-      runner: "#fff1a6",
-      vince: "#ffc46b",
-      detective: "#ffd98a",
-      commando: "#ffe2a8",
-      marksman: "#bdf3ff",
+      vanguard: "#f1b84f",
+      phantom: "#d8fbff",
+      strider: "#fff1a6",
+      breacher: "#ffc46b",
+      marshal: "#ffd98a",
+      bastion: "#ffe2a8",
+      longshot: "#bdf3ff",
     };
     this.addTracerSegment(
       new THREE.Vector3(origin.x, origin.y, origin.z),
       new THREE.Vector3(end.x, end.y, end.z),
       colors[classId],
-      classId === "hunter" ? 260 : classId === "runner" ? 48 : 90,
+      classId === "phantom" ? 260 : classId === "strider" ? 48 : 90,
     );
     const avatar = this.avatars.get(shooterId);
     if (avatar) avatar.muzzleUntil = performance.now() + 70;
@@ -1479,13 +1479,13 @@ export class GameRenderer {
   ): void {
     const primaryAds = ads && player?.weaponSlot === "primary";
     this.viewModel.visible = locked && Boolean(player?.alive)
-      && !(primaryAds && player?.classId === "hunter");
+      && !(primaryAds && player?.classId === "phantom");
     if (!player) return;
     if (this.viewWeaponSlot !== player.weaponSlot) {
       this.viewWeaponSlot = player.weaponSlot;
       this.weaponDrawStartedAt = now;
     }
-    const adsTarget = primaryAds && player.classId !== "hunter" ? 1 : 0;
+    const adsTarget = primaryAds && player.classId !== "phantom" ? 1 : 0;
     this.adsBlend += (adsTarget - this.adsBlend) * Math.min(1, frame * 13);
     for (const [classId, model] of this.viewModels) {
       model.visible = player.weaponSlot === "primary" && classId === player.classId;
@@ -1776,7 +1776,7 @@ export class GameRenderer {
       this.scene.add(lane);
       this.worldRoots.push(lane);
     }
-    if (this.mapDef.id !== "outpost") return;
+    if (this.mapDef.id !== "ironworks") return;
     const hazardMaterial = this.getBasicMaterial("hazard-paint", "#ffffff", 1, this.hazardTexture);
     for (const z of [-7.87, 7.87]) {
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(15.72, 0.22), hazardMaterial);
@@ -1933,7 +1933,7 @@ export class GameRenderer {
       this.turbines.push({ rotor, phase: index * 0.7, speed: index % 2 ? -0.00016 : 0.00016 });
     }
 
-    if (this.mapDef.id === "outpost") {
+    if (this.mapDef.id === "ironworks") {
     const holoMaterial = this.getBasicMaterial("mid-holo-ring", "#76e9e3", 0.22);
     holoMaterial.blending = THREE.AdditiveBlending;
     holoMaterial.depthWrite = false;
@@ -2339,7 +2339,7 @@ export class GameRenderer {
   private createViewModel(): void {
     this.viewModel.position.set(0.18, -0.17, -0.55);
     this.camera.add(this.viewModel);
-    for (const classId of ["triggerman", "hunter", "runner", "vince", "detective", "commando", "marksman"] as const) {
+    for (const classId of ["vanguard", "phantom", "strider", "breacher", "marshal", "bastion", "longshot"] as const) {
       const group = this.makeFirstPersonWeapon(classId);
       this.viewModels.set(classId, group);
       this.viewModel.add(group);
@@ -2409,14 +2409,14 @@ export class GameRenderer {
     box(sleeve, 0.19, 0.28, 0.48, 0.48, -0.31, 0.1).rotation.x = -0.18;
     box(hand, 0.14, 0.13, 0.18, 0.42, -0.25, -0.04);
     const bodyLen = WEAPONS[classId].viewModelScale;
-    box(dark, 0.19, 0.17, (classId === "hunter" ? 0.82 : classId === "runner" ? 0.46 : 0.6) * bodyLen, 0.08, -0.02, -0.19);
-    if (classId === "triggerman") {
+    box(dark, 0.19, 0.17, (classId === "phantom" ? 0.82 : classId === "strider" ? 0.46 : 0.6) * bodyLen, 0.08, -0.02, -0.19);
+    if (classId === "vanguard") {
       box(metal, 0.055, 0.06, 0.54, 0.08, 0.03, -0.74);
       box(dark, 0.11, 0.31, 0.14, 0.08, -0.22, -0.24);
       box(accent, 0.12, 0.1, 0.2, 0.08, 0.15, -0.18);
       box(dark, 0.13, 0.16, 0.22, 0.08, 0, 0.22);
       box(accent, 0.035, 0.025, 0.36, 0.08, 0.1, -0.4);
-    } else if (classId === "hunter") {
+    } else if (classId === "phantom") {
       box(metal, 0.045, 0.045, 0.92, 0.08, 0.035, -0.82);
       box(dark, 0.12, 0.18, 0.54, 0.08, -0.02, -0.14);
       box(accent, 0.13, 0.1, 0.15, 0.08, 0.14, -0.16);
@@ -2431,7 +2431,7 @@ export class GameRenderer {
         group.add(ring);
       }
       box(dark, 0.12, 0.22, 0.16, 0.08, -0.2, 0.16);
-    } else if (classId === "vince") {
+    } else if (classId === "breacher") {
       // Tactical shotgun: fat barrel, pump tube, heat shield ribs.
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.78, 10), metal);
       barrel.rotation.x = Math.PI / 2;
@@ -2442,7 +2442,7 @@ export class GameRenderer {
       box(dark, 0.13, 0.3, 0.16, 0.08, -0.22, -0.22);
       box(dark, 0.12, 0.24, 0.15, 0.08, -0.18, 0.14);
       for (let i = 0; i < 3; i++) box(metal, 0.1, 0.02, 0.05, 0.08, 0.085, -0.5 - i * 0.16);
-    } else if (classId === "detective") {
+    } else if (classId === "marshal") {
       // Heavy revolver: short fat barrel, cylinder, wooden-style grip.
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 10), metal);
       barrel.rotation.x = Math.PI / 2;
@@ -2455,7 +2455,7 @@ export class GameRenderer {
       box(accent, 0.12, 0.32, 0.13, 0.08, -0.22, -0.1).rotation.x = 0.35;
       box(metal, 0.04, 0.09, 0.05, 0.08, 0.1, -0.6);
       box(dark, 0.11, 0.14, 0.16, 0.08, -0.02, 0.16);
-    } else if (classId === "commando") {
+    } else if (classId === "bastion") {
       // LMG: long barrel, big box magazine, carry handle.
       box(metal, 0.06, 0.06, 0.8, 0.08, 0.03, -0.72);
       box(dark, 0.13, 0.34, 0.3, 0.08, -0.24, -0.34);
@@ -2463,7 +2463,7 @@ export class GameRenderer {
       box(dark, 0.05, 0.05, 0.5, 0.08, 0.2, -0.3);
       box(dark, 0.12, 0.14, 0.2, 0.08, -0.02, 0.18);
       box(metal, 0.14, 0.05, 0.1, 0.08, -0.1, -0.85);
-    } else if (classId === "marksman") {
+    } else if (classId === "longshot") {
       // DMR: medium barrel, mid scope, angled grip.
       box(metal, 0.05, 0.05, 0.72, 0.08, 0.03, -0.7);
       box(dark, 0.12, 0.17, 0.5, 0.08, -0.02, -0.16);
@@ -2582,10 +2582,10 @@ export class GameRenderer {
     const weaponGroup = new THREE.Group();
     weaponGroup.position.set(0, 1.06, -0.35);
     group.add(weaponGroup);
-    addBox(weaponGroup, dark, [0.16, 0.15, player.classId === "hunter" ? 0.74 : player.classId === "runner" ? 0.4 : 0.54], [0, 0, -0.1]);
-    addBox(weaponGroup, metal, [0.045, 0.045, player.classId === "hunter" ? 0.72 : 0.42], [0, 0.035, player.classId === "hunter" ? -0.67 : -0.5]);
+    addBox(weaponGroup, dark, [0.16, 0.15, player.classId === "phantom" ? 0.74 : player.classId === "strider" ? 0.4 : 0.54], [0, 0, -0.1]);
+    addBox(weaponGroup, metal, [0.045, 0.045, player.classId === "phantom" ? 0.72 : 0.42], [0, 0.035, player.classId === "phantom" ? -0.67 : -0.5]);
     addBox(weaponGroup, accent, [0.12, 0.09, 0.18], [0, 0.1, -0.12]);
-    if (player.classId === "hunter") {
+    if (player.classId === "phantom") {
       const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.31, 8), dark);
       scope.rotation.x = Math.PI / 2;
       scope.position.set(0, 0.15, -0.35);
@@ -2593,7 +2593,7 @@ export class GameRenderer {
       materials.push(dark);
       const stock = addBox(weaponGroup, accent, [0.13, 0.13, 0.28], [0, -0.05, 0.25]);
       void stock;
-    } else if (player.classId === "runner") {
+    } else if (player.classId === "strider") {
       addBox(weaponGroup, dark, [0.1, 0.28, 0.11], [0, -0.18, -0.1]);
       addBox(weaponGroup, accent, [0.21, 0.045, 0.23], [0, 0.11, -0.25]);
     } else {
@@ -2635,7 +2635,7 @@ export class GameRenderer {
     });
     materials.push(muzzleMaterial);
     const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.2), muzzleMaterial);
-    muzzle.position.set(0, 0.035, player.classId === "hunter" ? -1.08 : player.classId === "runner" ? -0.83 : -0.93);
+    muzzle.position.set(0, 0.035, player.classId === "phantom" ? -1.08 : player.classId === "strider" ? -0.83 : -0.93);
     weaponGroup.add(muzzle);
 
     const outlineMaterial = new THREE.LineBasicMaterial({ color: "#5cf5ed", transparent: true, opacity: 0, depthWrite: false });

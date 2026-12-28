@@ -2,7 +2,7 @@ import type { AABB, JumpPad, LadderZone, Vec3 } from "../types";
 import { ARENA_BLOCKS, BOT_WAYPOINTS, JUMP_PADS, LADDER_ZONES, SPAWN_POINTS } from "../map";
 import { ladderAt } from "./builder";
 
-// OUTPOST 120: the flagship 96x96 layout scaled to 120x120 (x/z only;
+// IRONWORKS 120: the flagship 96x96 layout scaled to 120x120 (x/z only;
 // heights, jump arcs and ladder geometry stay exactly as vetted).
 const S = 1.25;
 
@@ -16,11 +16,11 @@ function scaleBlock(b: AABB): AABB {
 
 const scaleXZ = (p: Vec3): Vec3 => ({ x: p.x * S, y: p.y, z: p.z * S });
 
-export const OUTPOST_SIZE = 120;
+export const IRONWORKS_SIZE = 120;
 
-export const OUTPOST_BLOCKS: AABB[] = ARENA_BLOCKS.map(scaleBlock);
+export const IRONWORKS_BLOCKS: AABB[] = ARENA_BLOCKS.map(scaleBlock);
 
-export const OUTPOST_LADDERS: LadderZone[] = [
+export const IRONWORKS_LADDERS: LadderZone[] = [
   ...LADDER_ZONES.map((zone) => ({
     id: zone.id,
     min: scaleXZ(zone.min),
@@ -32,7 +32,7 @@ export const OUTPOST_LADDERS: LadderZone[] = [
   ladderAt("east-balcony", 32.5, -8.6, 0, 4.3, { x: 0, y: 0, z: 1 }),
 ];
 
-export const OUTPOST_JUMP_PADS: JumpPad[] = [
+export const IRONWORKS_JUMP_PADS: JumpPad[] = [
   ...JUMP_PADS.map((pad) => ({
     ...pad,
     x: pad.x * S,
@@ -44,7 +44,7 @@ export const OUTPOST_JUMP_PADS: JumpPad[] = [
   { id: "pad-south-mid", x: 12, y: 0, z: 30, radius: 1.9, launchVy: 15.2, boostX: 0, boostZ: -5 },
 ];
 
-export const OUTPOST_SPAWNS: Vec3[] = [
+export const IRONWORKS_SPAWNS: Vec3[] = [
   ...SPAWN_POINTS.map(scaleXZ),
   { x: -52, y: 0, z: -52 },
   { x: 52, y: 0, z: 52 },
@@ -52,4 +52,4 @@ export const OUTPOST_SPAWNS: Vec3[] = [
   { x: 0, y: 0, z: 52 },
 ];
 
-export const OUTPOST_WAYPOINTS: Vec3[] = BOT_WAYPOINTS.map(scaleXZ);
+export const IRONWORKS_WAYPOINTS: Vec3[] = BOT_WAYPOINTS.map(scaleXZ);

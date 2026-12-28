@@ -32,7 +32,7 @@ const BLOOM_RESET_MS = 180;
 const MAX_SHOT_DISTANCE = 115;
 const WEAPON_SWITCH_MS = 180;
 const KNIFE_COOLDOWN_MS = 420;
-const BOT_NAMES = ["[BOT] Alpha", "[BOT] Bravo", "[BOT] Charlie", "[BOT] Delta"];
+const BOT_NAMES = ["[BOT] Kestrel", "[BOT] Rook", "[BOT] Cipher", "[BOT] Vector"];
 
 type RoomClient = { socket: WebSocket; player: PlayerState };
 interface ActiveGrenade {
@@ -58,7 +58,7 @@ function emptyPhysics(position: Vec3): PhysicsState {
 }
 
 function publicPlayer(player: PlayerState, now: number): PublicPlayer {
-  const weapon = WEAPONS[player.classId] ?? WEAPONS.triggerman;
+  const weapon = WEAPONS[player.classId] ?? WEAPONS.vanguard;
   return {
     id: player.id,
     name: player.name,
@@ -120,7 +120,7 @@ function makePlayer(name: string, classId: ClassId, bot = false): PlayerState {
     botBurstLeft: 0, botCoverUntil: 0, botPeekPauseUntil: 0,
     botNextGrenadeAt: 0, botTargetSeenSince: 0,
     speaking: false, micOn: false,
-    team: null, skinId: "tactical", gunTier: 0, shotsFired: 0, shotsHit: 0,
+    team: null, skinId: "slate", gunTier: 0, shotsFired: 0, shotsHit: 0,
     lastKiller: "", lastWeapon: "", ads: false,
   };
 }
@@ -146,12 +146,12 @@ export class GameRoom {
   constructor(
     private readonly onEmpty: (room: GameRoom) => void,
     roomCode: string | null = null,
-    mapId: MapId = "outpost",
+    mapId: MapId = "ironworks",
     readonly mode: GameMode = "FFA",
   ) {
     this.roomCode = roomCode;
     this.isPrivate = roomCode !== null;
-    this.mapDef = MAPS[mapId] ?? getMap("outpost");
+    this.mapDef = MAPS[mapId] ?? getMap("ironworks");
     this.tickHandle = setInterval(() => this.runTick(), 1000 / 60);
   }
 
@@ -209,7 +209,7 @@ export class GameRoom {
     return this.getAllPlayers().some((player) => player.name === name);
   }
 
-  join(socket: WebSocket, name: string, classId: ClassId, skinId: SkinId = "tactical"): PlayerState {
+  join(socket: WebSocket, name: string, classId: ClassId, skinId: SkinId = "slate"): PlayerState {
     if (this.isFull) throw new Error("Room is full");
     const wasWaiting = this.isWaitingForPlayers;
     const now = Date.now();
@@ -368,7 +368,7 @@ export class GameRoom {
     }
     while (this.bots.length < desired) {
       const index = this.bots.length;
-      const classId = CLASS_ORDER[index % CLASS_ORDER.length] ?? "triggerman";
+      const classId = CLASS_ORDER[index % CLASS_ORDER.length] ?? "vanguard";
       const botName = BOT_NAMES[index] ?? `[BOT] Unit-${index + 1}`;
       const bot = makePlayer(botName, classId, true);
       bot.botTarget = (index * 4) % this.mapDef.waypoints.length;
@@ -382,12 +382,12 @@ export class GameRoom {
 
   private spawn(player: PlayerState, now: number): void {
     if (this.mode === "GUNGAME") {
-      player.classId = GUNGAME_ORDER[Math.min(player.gunTier, GUNGAME_ORDER.length - 1)] ?? "triggerman";
+      player.classId = GUNGAME_ORDER[Math.min(player.gunTier, GUNGAME_ORDER.length - 1)] ?? "vanguard";
     } else if (player.queuedClassId && isClassId(player.queuedClassId)) {
       player.classId = player.queuedClassId;
     }
     player.queuedClassId = null;
-    if (!isClassId(player.classId)) player.classId = "triggerman";
+    if (!isClassId(player.classId)) player.classId = "vanguard";
     const enemies = this.getAllPlayers().filter((other) => other !== player && other.alive);
     let spawnPool = this.mapDef.spawns;
     if (this.mode === "TDM" && player.team) {
@@ -475,7 +475,7 @@ export class GameRoom {
     player.yaw = wrapYaw(rawYaw);
     player.pitch = clamp(rawPitch, -1.55, 1.55);
     player.ads = ads;
-    const weapon = WEAPONS[player.classId] ?? WEAPONS.triggerman;
+    const weapon = WEAPONS[player.classId] ?? WEAPONS.vanguard;
     const magazine = weapon.magazine;
     player.ammo = clamp(Number.isFinite(player.ammo) ? player.ammo : 0, 0, magazine);
     if (!Number.isFinite(player.reloadingUntil)) {
@@ -840,7 +840,7 @@ export class GameRoom {
     if (shooter !== target && this.sameTeam(shooter, target)) {
       return { damage: 0, blocked: null, isKill: false, remainingHp: target.health };
     }
-    const targetMaxHealth = (WEAPONS[target.classId] ?? WEAPONS.triggerman).maxHealth;
+    const targetMaxHealth = (WEAPONS[target.classId] ?? WEAPONS.vanguard).maxHealth;
     target.maxHealth = targetMaxHealth;
     if (protectedAtShot || now - target.spawnedAt < SPAWN_SHIELD_MS) {
       const shooterSocket = this.clients.get(shooter.id)?.socket;
@@ -928,7 +928,7 @@ export class GameRoom {
     victim.alive = false;
     victim.respawnAt = now + RESPAWN_MS;
     victim.deadUntil = victim.respawnAt;
-    const weapon = WEAPONS[killer.classId] ?? WEAPONS.triggerman;
+    const weapon = WEAPONS[killer.classId] ?? WEAPONS.vanguard;
     const multiKills = Number.isFinite(killer.multiKills) ? Math.max(0, killer.multiKills) : 0;
     const multiKill = Number.isFinite(killer.lastKillAt) && now - killer.lastKillAt <= 5_000
       ? multiKills + 1 : 1;
@@ -946,7 +946,7 @@ export class GameRoom {
     }
     victim.deaths = Math.max(0, (Number.isFinite(victim.deaths) ? victim.deaths : 0) + 1);
     victim.streak = 0;
-    const weaponLabel = weaponSlot === "grenade" ? "[BOMB]" : weaponSlot === "knife" ? "[KNIFE]" : weapon.weaponName;
+    const weaponLabel = weaponSlot === "grenade" ? "[FRAG]" : weaponSlot === "knife" ? "[BLADE]" : weapon.weaponName;
     victim.lastKiller = killer.name;
     victim.lastWeapon = weaponLabel;
     victim.inputs.length = 0;
@@ -956,7 +956,7 @@ export class GameRoom {
       killer.physics.position.y - victim.physics.position.y,
       killer.physics.position.z - victim.physics.position.z,
     );
-    const noScope = weaponSlot === "primary" && killer.classId === "hunter" && !killer.ads;
+    const noScope = weaponSlot === "primary" && killer.classId === "phantom" && !killer.ads;
     const event: KillEvent = {
       killer: killer.name, victim: victim.name, weapon: weaponLabel,
       headshot, multiKill, streak: killer.streak, scoreAward, airOrSlide, distance, noScope,
@@ -969,7 +969,7 @@ export class GameRoom {
         if (weaponSlot === "knife") this.pendingWinnerId = killer.id;
       } else {
         killer.gunTier = Math.min(GUNGAME_ORDER.length, killer.gunTier + 1);
-        killer.classId = GUNGAME_ORDER[Math.min(killer.gunTier, GUNGAME_ORDER.length - 1)] ?? "hunter";
+        killer.classId = GUNGAME_ORDER[Math.min(killer.gunTier, GUNGAME_ORDER.length - 1)] ?? "phantom";
         killer.ammo = WEAPONS[killer.classId].magazine;
         killer.reloadingUntil = 0;
         killer.weaponSlot = killer.gunTier >= GUNGAME_ORDER.length ? "knife" : "primary";
@@ -986,7 +986,7 @@ export class GameRoom {
       this.consecutiveTickErrors = 0;
     } catch (error) {
       this.consecutiveTickErrors++;
-      console.error(`BLOCKSTRIKE room ${this.id} tick failed (${this.consecutiveTickErrors}/3):`, error);
+      console.error(`IRONPULSE room ${this.id} tick failed (${this.consecutiveTickErrors}/3):`, error);
       if (this.consecutiveTickErrors >= 3) {
         this.failRoom();
         return;
@@ -994,7 +994,7 @@ export class GameRoom {
       try {
         const now = Date.now();
         for (const player of this.getAllPlayers()) {
-          if (!isClassId(player.classId)) player.classId = "triggerman";
+          if (!isClassId(player.classId)) player.classId = "vanguard";
           if (!player.physics?.position || !player.physics?.velocity) {
             player.physics = emptyPhysics(this.mapDef.spawns[0]!);
           }
@@ -1005,7 +1005,7 @@ export class GameRoom {
         if (this.isWaitingForPlayers) this.enterWaitingState(now);
         else this.resetMatch(now);
       } catch (recoveryError) {
-        console.error(`BLOCKSTRIKE room ${this.id} recovery failed:`, recoveryError);
+        console.error(`IRONPULSE room ${this.id} recovery failed:`, recoveryError);
         this.failRoom();
       }
     }
@@ -1079,7 +1079,7 @@ export class GameRoom {
   }
 
   private tickPlayer(player: PlayerState, now: number): void {
-    if (!isClassId(player.classId)) player.classId = "triggerman";
+    if (!isClassId(player.classId)) player.classId = "vanguard";
     if (!player.physics?.position || !player.physics?.velocity) {
       this.spawn(player, now);
       return;
@@ -1444,7 +1444,7 @@ export class GameRoom {
     }
     if (this.isPrivate) return this.mapDef.id;
     const idx = MAP_IDS.indexOf(this.mapDef.id);
-    return MAP_IDS[(idx + 1) % MAP_IDS.length] ?? "outpost";
+    return MAP_IDS[(idx + 1) % MAP_IDS.length] ?? "ironworks";
   }
 
   private resetMatch(now: number, announce = true): void {
@@ -1506,15 +1506,15 @@ export class GameRoom {
     try {
       socket.send(JSON.stringify(message));
     } catch (error) {
-      console.warn("BLOCKSTRIKE could not send a room message; terminating the connection.", error);
+      console.warn("IRONPULSE could not send a room message; terminating the connection.", error);
       socket.terminate();
     }
   }
 }
 
 function isClassId(value: unknown): value is ClassId {
-  return value === "triggerman" || value === "hunter" || value === "runner"
-    || value === "vince" || value === "detective" || value === "commando" || value === "marksman";
+  return value === "vanguard" || value === "phantom" || value === "strider"
+    || value === "breacher" || value === "marshal" || value === "bastion" || value === "longshot";
 }
 
 function isWeaponSlot(value: unknown): value is WeaponSlot {

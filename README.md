@@ -1,6 +1,6 @@
-# BLOCKSTRIKE
+# IRONPULSE
 
-A browser-based, anonymous multiplayer arena FPS. The game server owns movement, match state, bots, weapon timing, hit detection, and scores.
+**IRONPULSE — Tactical Arena** is an original browser-based multiplayer arena FPS. Created by Srihari Yogaprasad. The game server owns movement, match state, bots, weapon timing, hit detection, and scores.
 
 ## Run locally
 
@@ -29,7 +29,7 @@ Vercel serves the static Vite client; it does not host the persistent, 60 Hz Web
 
 1. Create a Render Web Service from this repository and use the included `render.yaml` (or configure the service manually).
 2. The build command is `npm ci --include=dev && npm run build`; it produces both `dist/client` and `dist/server/index.cjs`. The start command is `npm start`. The service listens on Render's injected `PORT`, serves the frontend at `/`, and exposes `/health`.
-3. `ALLOWED_ORIGINS` is optional and accepts comma-separated exact origins. Localhost and Vercel deployments are allowed by default; the Render service accepts the known Blockstrike Render origins. Add any custom frontend origin here before deploying it.
+3. `ALLOWED_ORIGINS` is optional and accepts comma-separated exact origins. Localhost and Vercel deployments are allowed by default; the Render service accepts the known IRONPULSE Render origins. Add any custom frontend origin here before deploying it.
 4. Use an always-on instance for persistent multiplayer WebSockets; scale its resources to match expected concurrent rooms.
 
 ### Frontend (Vercel)
@@ -43,6 +43,6 @@ Choose **CREATE PRIVATE ROOM** on the start screen to generate and copy a five-c
 
 ## Controls
 
-WASD to move, Space to jump, Shift/C to slide, right mouse button to aim, left mouse button to fire, R to reload, and Q/F or the mouse wheel to swap between the primary gun and combat knife. Tab shows the scoreboard and Esc opens the pause menu. Mobile uses a movement joystick and exactly three combat buttons (GUN/KNIFE, FIRE/ATTACK, JUMP); dragging FIRE/ATTACK also aims, and a quick joystick tap slides.
+WASD to move, Space to jump, Shift/C to slide, right mouse button to aim, left mouse button to fire, R to reload, and Q/F or the mouse wheel to swap between the primary gun and the Tac-Blade. Tab shows the scoreboard and Esc opens the pause menu. Mobile uses a movement joystick and exactly three combat buttons (GUN/BLADE, FIRE/ATTACK, JUMP); dragging FIRE/ATTACK also aims, and a quick joystick tap slides.
 
 Open **Settings** from the start screen or pause menu to tune look, ADS, and mobile fire-drag sensitivity; FOV; master volume and mute; crosshair color; arena lighting; and mobile-only aim assist. Settings are saved locally in the browser. Choose Day, Sunset, Night, or Auto Cycle from Settings, or use the start-screen time pill to cycle presets quickly. Remote players are rendered from a short timestamped interpolation buffer; shots include that rendered time so the server can validate against the same target positions with a strict rewind limit.
