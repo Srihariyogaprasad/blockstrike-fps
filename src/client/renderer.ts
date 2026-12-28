@@ -2815,6 +2815,14 @@ export class GameRenderer {
       wrap.position.set(0, -0.29 + index * 0.055, 0.02);
       group.add(wrap);
     }
+    // Finger ring + dual-tone bevel shine strip along the blade spine.
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.016, 8, 18), metal);
+    ring.position.set(0.13, -0.06, 0.02);
+    group.add(ring);
+    const shine = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.62, 0.012), edge as unknown as THREE.Material);
+    shine.position.set(0.045, 0.34, 0.045);
+    shine.rotation.x = -Math.PI / 2 + 0.12;
+    group.add(shine);
     group.position.set(0.05, -0.04, -0.12);
     group.rotation.z = -0.08;
     return group;
@@ -2822,9 +2830,20 @@ export class GameRenderer {
 
   private makeFirstPersonWeapon(classId: ClassId): THREE.Group {
     const group = new THREE.Group();
-    const dark = this.makeViewMaterial("#202a2a", 0.4, 0.3);
+    const dark = this.makeViewMaterial("#23282e", 0.72, 0.08);
     dark.userData.skinPart = "body";
-    const metal = this.makeViewMaterial("#738080", 0.28, 0.72);
+    const metal = this.makeViewMaterial("#6d767f", 0.28, 0.78);
+    const brass = this.makeViewMaterial("#c9973f", 0.32, 0.85);
+    const optic = new THREE.MeshStandardMaterial({
+      color: "#0a2e3d", roughness: 0.12, metalness: 0.4,
+      emissive: new THREE.Color("#18b7d8"), emissiveIntensity: 0.55,
+    });
+    this.viewModelMaterials.push(optic);
+    const opticRed = new THREE.MeshStandardMaterial({
+      color: "#2d0a0a", roughness: 0.15, metalness: 0.3,
+      emissive: new THREE.Color("#ff2d2d"), emissiveIntensity: 0.8,
+    });
+    this.viewModelMaterials.push(opticRed);
     const accent = this.makeViewMaterial(PALETTES[classId].accent, 0.5, 0.12);
     accent.userData.skinPart = "accent";
     const sleeve = this.makeViewMaterial(PALETTES[classId].cloth, 0.84, 0);
@@ -2845,6 +2864,18 @@ export class GameRenderer {
       box(accent, 0.12, 0.1, 0.2, 0.08, 0.15, -0.18);
       box(dark, 0.13, 0.16, 0.22, 0.08, 0, 0.22);
       box(accent, 0.035, 0.025, 0.36, 0.08, 0.1, -0.4);
+      // Picatinny rail teeth + barrel shroud vents + holo sight + curved mag.
+      for (let i = 0; i < 7; i++) box(metal, 0.16, 0.035, 0.045, 0.08, 0.115, -0.52 + i * 0.09);
+      for (let i = 0; i < 4; i++) box(dark, 0.2, 0.03, 0.05, 0.08, 0.065, -0.62 - i * 0.11);
+      box(dark, 0.13, 0.11, 0.16, 0.08, 0.19, -0.3);
+      box(optic, 0.09, 0.07, 0.02, 0.08, 0.19, -0.38);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), opticRed);
+      dot.position.set(0.08, 0.19, -0.395);
+      group.add(dot);
+      box(dark, 0.12, 0.26, 0.13, 0.08, -0.24, -0.42).rotation.x = 0.22;
+      box(dark, 0.12, 0.18, 0.11, 0.08, -0.2, -0.5).rotation.x = 0.38;
+      box(metal, 0.09, 0.09, 0.14, 0.08, 0.03, -0.98);
+      box(dark, 0.075, 0.2, 0.2, 0.08, -0.1, 0.42).rotation.x = -0.12;
     } else if (classId === "phantom") {
       box(metal, 0.045, 0.045, 0.92, 0.08, 0.035, -0.82);
       box(dark, 0.12, 0.18, 0.54, 0.08, -0.02, -0.14);
@@ -2860,6 +2891,33 @@ export class GameRenderer {
         group.add(ring);
       }
       box(dark, 0.12, 0.22, 0.16, 0.08, -0.2, 0.16);
+      // Fluted barrel rings, muzzle brake, lens glass, turrets, bolt, bipod.
+      for (let i = 0; i < 5; i++) {
+        const flute = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.05, 10), dark);
+        flute.rotation.x = Math.PI / 2;
+        flute.position.set(0.08, 0.035, -0.55 - i * 0.16);
+        group.add(flute);
+      }
+      box(metal, 0.11, 0.11, 0.2, 0.08, 0.035, -1.32);
+      for (let i = 0; i < 3; i++) box(dark, 0.13, 0.035, 0.05, 0.08, 0.035, -1.24 - i * 0.07);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.02, 12), optic);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0.08, 0.18, -0.6);
+      group.add(lens);
+      const turretTop = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.05, 8), metal);
+      turretTop.position.set(0.08, 0.27, -0.38);
+      group.add(turretTop);
+      const turretSide = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.05, 8), metal);
+      turretSide.rotation.z = Math.PI / 2;
+      turretSide.position.set(0.15, 0.18, -0.38);
+      group.add(turretSide);
+      box(metal, 0.03, 0.03, 0.12, 0.17, 0.02, -0.12);
+      const boltKnob = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), dark);
+      boltKnob.position.set(0.19, 0.02, -0.06);
+      group.add(boltKnob);
+      box(dark, 0.03, 0.3, 0.03, 0.02, -0.22, -0.95).rotation.z = 0.35;
+      box(dark, 0.03, 0.3, 0.03, 0.14, -0.22, -0.95).rotation.z = -0.35;
+      box(dark, 0.1, 0.16, 0.24, 0.08, -0.06, 0.34);
     } else if (classId === "breacher") {
       // Tactical shotgun: fat barrel, pump tube, heat shield ribs.
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.78, 10), metal);
@@ -2871,6 +2929,27 @@ export class GameRenderer {
       box(dark, 0.13, 0.3, 0.16, 0.08, -0.22, -0.22);
       box(dark, 0.12, 0.24, 0.15, 0.08, -0.18, 0.14);
       for (let i = 0; i < 3; i++) box(metal, 0.1, 0.02, 0.05, 0.08, 0.085, -0.5 - i * 0.16);
+      // Lower shell tube, ribbed pump forend, ghost-ring sight, shell rack.
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.66, 10), dark);
+      tube.rotation.x = Math.PI / 2;
+      tube.position.set(0.08, -0.055, -0.58);
+      group.add(tube);
+      for (let i = 0; i < 5; i++) {
+        const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.035, 10), accent);
+        rib.rotation.x = Math.PI / 2;
+        rib.position.set(0.08, -0.055, -0.42 - i * 0.09);
+        group.add(rib);
+      }
+      const ghost = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.012, 6, 14), metal);
+      ghost.position.set(0.08, 0.13, -0.18);
+      group.add(ghost);
+      box(dark, 0.05, 0.12, 0.22, 0.2, -0.08, -0.3);
+      for (let i = 0; i < 3; i++) {
+        const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.13, 8), opticRed);
+        shell.position.set(0.2, -0.02, -0.36 + i * 0.07);
+        group.add(shell);
+      }
+      for (let i = 0; i < 4; i++) box(dark, 0.035, 0.02, 0.04, 0.08, 0.1, -0.48 - i * 0.13);
     } else if (classId === "marshal") {
       // Heavy revolver: short fat barrel, cylinder, wooden-style grip.
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 10), metal);
@@ -2884,6 +2963,15 @@ export class GameRenderer {
       box(accent, 0.12, 0.32, 0.13, 0.08, -0.22, -0.1).rotation.x = 0.35;
       box(metal, 0.04, 0.09, 0.05, 0.08, 0.1, -0.6);
       box(dark, 0.11, 0.14, 0.16, 0.08, -0.02, 0.16);
+      // Fluted cylinder chambers, vented top rib, hammer, front sight blade.
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        box(dark, 0.03, 0.03, 0.17, 0.08 + Math.cos(a) * 0.055, Math.sin(a) * 0.055, -0.24);
+      }
+      box(metal, 0.035, 0.03, 0.3, 0.08, 0.115, -0.42);
+      for (let i = 0; i < 3; i++) box(dark, 0.04, 0.018, 0.045, 0.08, 0.132, -0.34 - i * 0.09);
+      box(metal, 0.045, 0.1, 0.05, 0.08, 0.12, -0.08).rotation.x = -0.5;
+      box(dark, 0.13, 0.2, 0.11, 0.08, -0.2, -0.02).rotation.x = 0.5;
     } else if (classId === "bastion") {
       // LMG: long barrel, big box magazine, carry handle.
       box(metal, 0.06, 0.06, 0.8, 0.08, 0.03, -0.72);
@@ -2892,6 +2980,21 @@ export class GameRenderer {
       box(dark, 0.05, 0.05, 0.5, 0.08, 0.2, -0.3);
       box(dark, 0.12, 0.14, 0.2, 0.08, -0.02, 0.18);
       box(metal, 0.14, 0.05, 0.1, 0.08, -0.1, -0.85);
+      // Ammo drum with brass belt, cooling jacket, carry handle, bipod.
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.16, 14), dark);
+      drum.rotation.z = Math.PI / 2;
+      drum.position.set(0.08, -0.3, -0.34);
+      group.add(drum);
+      for (let i = 0; i < 5; i++) box(brass, 0.05, 0.04, 0.06, 0.08, -0.16, -0.5 + i * 0.09);
+      const jacket = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.5, 12), metal);
+      jacket.rotation.x = Math.PI / 2;
+      jacket.position.set(0.08, 0.03, -0.66);
+      group.add(jacket);
+      for (let i = 0; i < 4; i++) box(dark, 0.05, 0.05, 0.06, 0.08 + (i % 2 ? 0.06 : -0.06), 0.03 + (i < 2 ? 0.06 : -0.06), -0.52 - i * 0.11);
+      box(metal, 0.04, 0.1, 0.04, 0.04, 0.16, -0.52);
+      box(metal, 0.04, 0.1, 0.04, 0.12, 0.16, -0.52);
+      box(dark, 0.03, 0.3, 0.03, 0.0, -0.24, -0.92).rotation.z = 0.4;
+      box(dark, 0.03, 0.3, 0.03, 0.16, -0.24, -0.92).rotation.z = -0.4;
     } else if (classId === "longshot") {
       // DMR: medium barrel, mid scope, angled grip.
       box(metal, 0.05, 0.05, 0.72, 0.08, 0.03, -0.7);
@@ -2903,12 +3006,43 @@ export class GameRenderer {
       box(accent, 0.13, 0.09, 0.18, 0.08, 0.12, -0.14);
       box(dark, 0.11, 0.28, 0.14, 0.08, -0.2, -0.2).rotation.x = 0.2;
       box(dark, 0.12, 0.2, 0.16, 0.08, -0.16, 0.16);
+      // ACOG optic with lens + center pip, flash hider, skeleton stock.
+      const acogLens = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.02, 12), optic);
+      acogLens.rotation.x = Math.PI / 2;
+      acogLens.position.set(0.08, 0.16, -0.48);
+      group.add(acogLens);
+      const pip = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), opticRed);
+      pip.position.set(0.08, 0.16, -0.492);
+      group.add(pip);
+      const hider = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.14, 10), dark);
+      hider.rotation.x = Math.PI / 2;
+      hider.position.set(0.08, 0.03, -1.08);
+      group.add(hider);
+      box(dark, 0.05, 0.14, 0.3, 0.04, -0.08, 0.3);
+      box(dark, 0.05, 0.14, 0.3, 0.12, -0.08, 0.3);
+      box(accent, 0.16, 0.2, 0.05, 0.08, -0.08, 0.44);
+      box(dark, 0.17, 0.05, 0.24, 0.08, 0.05, 0.32).rotation.x = 0.18;
     } else {
       box(metal, 0.055, 0.055, 0.45, 0.08, 0.035, -0.64);
       box(accent, 0.22, 0.07, 0.3, 0.08, 0.1, -0.27);
       box(dark, 0.13, 0.27, 0.14, 0.08, -0.2, -0.18);
       box(dark, 0.11, 0.23, 0.13, 0.08, -0.16, 0.12);
       box(metal, 0.035, 0.035, 0.12, 0.08, 0.13, 0.04);
+      // Recessed charging slot, extended mag, mini red-dot, suppressor, wire stock.
+      box(dark, 0.2, 0.05, 0.12, 0.08, 0.045, -0.3);
+      box(dark, 0.11, 0.34, 0.12, 0.08, -0.26, -0.3).rotation.x = 0.28;
+      box(dark, 0.1, 0.09, 0.12, 0.08, 0.15, -0.26);
+      const rdot = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 6), opticRed);
+      rdot.position.set(0.08, 0.155, -0.32);
+      group.add(rdot);
+      const suppressor = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.22, 10), dark);
+      suppressor.rotation.x = Math.PI / 2;
+      suppressor.position.set(0.08, 0.035, -0.95);
+      group.add(suppressor);
+      box(accent, 0.025, 0.025, 0.34, 0.03, -0.1, 0.3);
+      box(accent, 0.025, 0.025, 0.34, 0.13, -0.1, 0.3);
+      box(dark, 0.14, 0.16, 0.04, 0.08, -0.1, 0.46);
+      box(optic, 0.02, 0.03, 0.3, 0.195, 0.0, -0.2);
     }
     return group;
   }

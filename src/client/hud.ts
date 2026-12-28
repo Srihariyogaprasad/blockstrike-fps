@@ -7,6 +7,26 @@ import type { GameAudio } from "./audio";
 import { isTouchDevice, type TouchControlElements } from "./input";
 import { DEFAULT_SETTINGS, nextTimeOfDay, type GraphicsQuality, type PlayerSettings, type TimeOfDay } from "./settings";
 
+const LOADOUT_KEY = "blockstrike.loadout.v1";
+
+function savedLoadoutClass(): ClassId {
+  try {
+    const saved = localStorage.getItem(LOADOUT_KEY);
+    if (saved && CLASS_ORDER.includes(saved as ClassId)) return saved as ClassId;
+  } catch {
+    // Storage unavailable: fall through to the default class.
+  }
+  return "vanguard";
+}
+
+function saveLoadoutClass(classId: ClassId): void {
+  try {
+    localStorage.setItem(LOADOUT_KEY, classId);
+  } catch {
+    // Storage unavailable: selection still applies for this session.
+  }
+}
+
 const SKIN_LABELS: Record<SkinId, string> = {
   slate: "Slate Standard", volt: "Volt Cyan", copper: "Copper Forge", crimson: "Crimson Zero", glacier: "Glacier Ops",
 };
@@ -147,7 +167,7 @@ export class GameHud {
   private touchGrenadeButton: HTMLButtonElement | null = null;
   private rotateOverlay: HTMLDivElement | null = null;
   private speakingIds: Set<string> = new Set();
-  private selectedClass: ClassId = "vanguard";
+  private selectedClass: ClassId = savedLoadoutClass();
   private localId: string | null = null;
   private lastKillAt = 0;
   private readonly feedEntries: HTMLElement[] = [];
@@ -624,10 +644,21 @@ export class GameHud {
     }
   }
 
+  /** Homepage weapon selection: highlight + showcase + persisted loadout. */
+  selectHomepageWeapon(index: number): void {
+    const classId = CLASS_ORDER[((index % CLASS_ORDER.length) + CLASS_ORDER.length) % CLASS_ORDER.length];
+    if (!classId) return;
+    this.selectedClass = classId;
+    saveLoadoutClass(classId);
+    this.updateClassSelection();
+    this.updateSpotlight();
+  }
+
   queueClass(index: number): void {
     const classId = CLASS_ORDER[index];
     if (!classId) return;
     this.selectedClass = classId;
+    saveLoadoutClass(classId);
     this.updateClassSelection();
     this.updateSpotlight();
     this.queuedClass.textContent = `${WEAPONS[classId].className} QUEUED FOR NEXT LIFE`;
@@ -912,9 +943,7 @@ export class GameHud {
       row.addEventListener("mouseenter", () => this.audio.uiHover());
       row.addEventListener("click", () => {
         this.audio.uiSelect();
-        this.selectedClass = classId;
-        this.updateClassSelection();
-        this.updateSpotlight();
+        this.selectHomepageWeapon(CLASS_ORDER.indexOf(classId));
       });
       this.classCards.set(classId, row);
       railList.append(row);
@@ -974,7 +1003,25 @@ export class GameHud {
       this.skinSwatches.set(skinId, swatch);
       swatchHost.append(swatch);
     });
+    const prevArrow = element("button", "showcase-arrow showcase-arrow-prev", "◀");
+    prevArrow.type = "button";
+    prevArrow.setAttribute("aria-label", "Previous weapon");
+    prevArrow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.audio.uiSelect();
+      this.selectHomepageWeapon(CLASS_ORDER.indexOf(this.selectedClass) - 1);
+    });
+    const nextArrow = element("button", "showcase-arrow showcase-arrow-next", "▶");
+    nextArrow.type = "button";
+    nextArrow.setAttribute("aria-label", "Next weapon");
+    nextArrow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.audio.uiSelect();
+      this.selectHomepageWeapon(CLASS_ORDER.indexOf(this.selectedClass) + 1);
+    });
     showcase.append(
+      prevArrow,
+      nextArrow,
       this.spotIndex,
       element("span", "showcase-eyebrow", "FEATURED // LIVE RENDER"),
       this.spotlightImg,
@@ -1002,6 +1049,17 @@ export class GameHud {
     });
     stage.addEventListener("pointerleave", () => {
       showcase.style.transform = "";
+    });
+    document.addEventListener("keydown", (event) => {
+      if (this.startOverlay.classList.contains("hidden")) return;
+      const target = event.target;
+      if (target instanceof HTMLElement
+        && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      this.audio.uiSelect();
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      this.selectHomepageWeapon(CLASS_ORDER.indexOf(this.selectedClass) + delta);
     });
 
     const bodyRow = element("div", "editorial-body");
